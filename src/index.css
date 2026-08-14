@@ -171,11 +171,12 @@ label {
   min-width: 1.15rem;
   min-height: 1.15rem;
   padding: 0 0.15rem;
-  border: 1px solid var(--line);
+  border: 1px solid #5a2d22;
   border-radius: 4px;
   font-size: 0.75rem;
   font-weight: 700;
   line-height: 1;
+  color: #fff4e5;
 }
 
 .ore-preview {
@@ -369,22 +370,59 @@ textarea {
   place-items: center;
 }
 
+.board--result {
+  background: #e7ad87;
+  border: 3px solid #6b3828;
+  box-shadow: inset 0 0 0 3px #f5c7a5;
+  padding: 0.4rem;
+  gap: 2px;
+  border-radius: 10px;
+  width: max-content;
+  max-width: 100%;
+}
+
+.board--result .result-cell {
+  color: #fff4e5;
+  border-color: #5a2d22;
+}
+
 .result-cell--empty {
   color: #b7b1a6;
 }
 
-.result-cell--0 { background: #d7efe0; }
-.result-cell--1 { background: #d6e4f5; }
-.result-cell--2 { background: #f7e2c3; }
-.result-cell--3 { background: #ead7f3; }
-.result-cell--4 { background: #f7d6d6; }
-.result-cell--5 { background: #e2f0c9; }
-.result-cell--6 { background: #d8f3f0; }
-.result-cell--7 { background: #f3e8c8; }
+.board--result .result-cell--empty {
+  background: #c98962;
+  color: #f5c7a5;
+}
 
-.usage-list {
+.result-cell--mining { background: #8f5138; }
+.result-cell--crit { background: #9c4743; }
+.result-cell--gather { background: #9f5f30; }
+.result-cell--explore { background: #4f725e; }
+.result-cell--blast { background: #b8522d; }
+.result-cell--destroy { background: #5f6875; }
+.result-cell--speed { background: #2f5da8; }
+.result-cell--lucky { background: #765a91; }
+.result-cell--tool { background: #7d6047; }
+.result-cell--enhance { background: #806222; }
+.result-cell--unknown { background: #6c625b; }
+
+.category-usage,
+.category-usage__ores {
   margin: 0;
+}
+
+.category-usage {
   padding-left: 1.2rem;
+}
+
+.category-usage__ores {
+  padding-left: 1.2rem;
+  margin-top: 0.15rem;
+}
+
+.category-usage__priority {
+  margin-left: 0.35rem;
 }
 
 @media (max-width: 700px) {

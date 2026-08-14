@@ -1,4 +1,4 @@
-import { PAGE_SIZE, CATEGORIES, toggleCategoryPriority } from "../constants";
+import { PAGE_SIZE, CATEGORIES, toggleCategoryPriority, type Category } from "../constants";
 import type { Ore, SolutionFilter, StoredSolution } from "../model/types";
 
 interface SolutionViewerProps {
@@ -30,14 +30,78 @@ export function computePager(page: number, totalMatched: bigint, pageSize: bigin
   };
 }
 
-function pieceLabel(index: number): string {
-  let n = index;
-  let label = "";
-  do {
-    label = String.fromCharCode(65 + (n % 26)) + label;
-    n = Math.floor(n / 26) - 1;
-  } while (n >= 0);
-  return label;
+const CATEGORY_MOD: Record<Category, string> = {
+  採掘: "mining",
+  会心: "crit",
+  収集: "gather",
+  探検: "explore",
+  爆発: "blast",
+  破壊: "destroy",
+  スピード: "speed",
+  ラッキー: "lucky",
+  道具: "tool",
+  強化: "enhance",
+};
+
+function knownCategory(value: string | undefined): value is Category {
+  return value != null && (CATEGORIES as readonly string[]).includes(value);
+}
+
+function categoryMod(category: string | undefined): string {
+  return knownCategory(category) ? CATEGORY_MOD[category] : "unknown";
+}
+
+function categoryLetter(category: string | undefined): string {
+  return knownCategory(category) ? category.charAt(0) : "?";
+}
+
+function resultCategoryClass(category: string | undefined): string {
+  return `result-cell--${categoryMod(category)}`;
+}
+
+type OreRow = { oreId: string; name: string; count: number; order: number };
+type CatGroup = {
+  category: string;
+  count: number;
+  known: boolean;
+  rank: number | null;
+  ores: OreRow[];
+};
+
+function usageGroups(
+  solution: StoredSolution,
+  ores: Ore[],
+  oreById: Map<string, Ore>,
+  priorities: string[],
+): CatGroup[] {
+  const order = new Map(ores.map((ore, i) => [ore.id, i]));
+  const map = new Map<string, CatGroup>();
+  for (const [oreId, count] of Object.entries(solution.usage)) {
+    if (count <= 0) continue;
+    const ore = oreById.get(oreId);
+    const raw = ore?.category;
+    const known = knownCategory(raw);
+    const category = known ? raw : raw || "?";
+    let group = map.get(category);
+    if (!group) {
+      const i = priorities.indexOf(category);
+      group = { category, count: 0, known, rank: i >= 0 ? i + 1 : null, ores: [] };
+      map.set(category, group);
+    }
+    group.count += count;
+    group.ores.push({ oreId, name: ore?.name ?? oreId, count, order: order.get(oreId) ?? 1e9 });
+  }
+  for (const group of map.values()) {
+    group.ores.sort((a, b) => b.count - a.count || a.order - b.order);
+  }
+  return [...map.values()].sort((a, b) => {
+    if (a.rank != null && b.rank != null) return a.rank - b.rank;
+    if (a.rank != null) return -1;
+    if (b.rank != null) return 1;
+    if (a.known !== b.known) return a.known ? -1 : 1;
+    if (!a.known) return a.category < b.category ? -1 : a.category > b.category ? 1 : 0;
+    return b.count - a.count || CATEGORIES.indexOf(a.category as Category) - CATEGORIES.indexOf(b.category as Category);
+  });
 }
 
 export function SolutionViewer({
@@ -53,7 +117,6 @@ export function SolutionViewer({
   onFilterChange,
 }: SolutionViewerProps) {
   const pager = computePager(page, totalMatched, BigInt(PAGE_SIZE));
-  const oreById = new Map(ores.map((ore) => [ore.id, ore]));
   const priorities = filter.categoryPriorities;
 
   return (
@@ -111,7 +174,8 @@ export function SolutionViewer({
             width={boardWidth}
             height={boardHeight}
             solution={item}
-            oreById={oreById}
+            ores={ores}
+            categoryPriorities={priorities}
           />
         </article>
       ))}
@@ -123,45 +187,46 @@ function SolutionBoard({
   width,
   height,
   solution,
-  oreById,
+  ores,
+  categoryPriorities,
 }: {
   width: number;
   height: number;
   solution: StoredSolution;
-  oreById: Map<string, Ore>;
+  ores: Ore[];
+  categoryPriorities: string[];
 }) {
+  const oreById = new Map(ores.map((ore) => [ore.id, ore]));
   const labels = new Array<string>(width * height).fill("");
-  const marks = new Array<number>(width * height).fill(-1);
-  solution.placements.forEach((placement, index) => {
-    const letter = pieceLabel(index);
+  const cats = new Array<string | undefined>(width * height);
+  for (const placement of solution.placements) {
+    const category = oreById.get(placement.oreId)?.category;
+    const letter = categoryLetter(category);
     for (const [x, y] of placement.cells) {
-      labels[y * width + x] = letter;
-      marks[y * width + x] = index;
+      const i = y * width + x;
+      labels[i] = letter;
+      cats[i] = category;
     }
-  });
-  const usage = Object.entries(solution.usage).map(([oreId, count]) => {
-    const ore = oreById.get(oreId);
-    return `${ore?.name ?? oreId} × ${count}`;
-  });
-  const categoryLines = CATEGORIES.filter((category) => (solution.categoryCounts[category] ?? 0) > 0).map(
-    (category) => `${category} ${solution.categoryCounts[category]} ピース`,
-  );
+  }
+  const groups = usageGroups(solution, ores, oreById, categoryPriorities);
+  const oreLines = groups.flatMap((group) => group.ores.map((row) => `${row.name} × ${row.count}`));
+  const categoryLines = groups.map((group) => `${group.category} ${group.count} ピース`);
   return (
     <div className="solution__layout">
       <div
         className="board board--result"
         role="img"
-        aria-label={`配置図 ${usage.join("、")}。属性別の配置鉱石ピース数 ${categoryLines.join("、")}`}
+        aria-label={`配置図 ${oreLines.join("、")}。属性別の配置鉱石ピース数 ${categoryLines.join("、")}`}
         style={{ gridTemplateColumns: `repeat(${width}, minmax(1.6rem, 2rem))` }}
       >
         {Array.from({ length: height }, (_, y) =>
           Array.from({ length: width }, (_, x) => {
             const i = y * width + x;
-            const mark = marks[i];
+            const filled = labels[i] !== "";
             return (
               <span
                 key={`${x}-${y}`}
-                className={mark >= 0 ? `result-cell result-cell--${mark % 8}` : "result-cell result-cell--empty"}
+                className={filled ? `result-cell ${resultCategoryClass(cats[i])}` : "result-cell result-cell--empty"}
               >
                 {labels[i] || "·"}
               </span>
@@ -169,27 +234,32 @@ function SolutionBoard({
           }),
         )}
       </div>
-      <p className="hint">使用した鉱石の個数（鉱石ピース数）</p>
-      <ul className="usage-list">
-        {usage.map((line) => (
-          <li key={line}>{line}</li>
-        ))}
-      </ul>
       <p className="hint">属性別の配置鉱石ピース数</p>
-      <ul className="usage-list" aria-label="属性別の配置鉱石ピース数">
-        {categoryLines.map((line) => (
-          <li key={line}>{line}</li>
+      <ul className="category-usage" aria-label="属性別の配置鉱石ピース数">
+        {groups.map((group) => (
+          <li key={group.category} className="category-usage__group">
+            <span className="category-usage__label">
+              {`${group.category} ${group.count} ピース`}
+              {group.rank != null ? <span className="category-usage__priority">{`優先${group.rank}`}</span> : null}
+            </span>
+            <ul className="category-usage__ores">
+              {group.ores.map((row) => (
+                <li key={row.oreId} className="category-usage__ore">
+                  {`${row.name} × ${row.count}`}
+                </li>
+              ))}
+            </ul>
+          </li>
         ))}
       </ul>
       <div className="legend">
         {solution.placements.map((placement, index) => {
           const ore = oreById.get(placement.oreId);
-          const letter = pieceLabel(index);
           const name = ore?.name ?? placement.oreId;
           return (
             <div key={`${placement.oreId}-${index}`} className="legend__item">
-              <span className={`legend__mark result-cell--${index % 8}`} aria-hidden="true">
-                {letter}
+              <span className={`legend__mark ${resultCategoryClass(ore?.category)}`} aria-hidden="true">
+                {categoryLetter(ore?.category)}
               </span>
               <span>{name}</span>
             </div>

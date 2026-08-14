@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { PAGE_SIZE } from "../constants";
 import { emptyFilter } from "../storage/SolutionStore";
-import { iron, pearl } from "../test/helpers";
+import { iron, pearl, testOre } from "../test/helpers";
 import type { StoredSolution } from "../model/types";
 import type { SessionSnapshot } from "../workers/messages";
 import { computePager, SolutionViewer } from "./SolutionViewer";
@@ -110,12 +110,19 @@ describe("保持IDと探索状況の文言", () => {
     expect(html).toContain("2 採掘");
     expect(html).toContain("優先順位を全解除");
     expect(html).toContain("属性別の配置鉱石ピース数");
-    expect(html).toContain("ラッキー 1 ピース");
-    expect(html).toContain("破壊 1 ピース");
+    expect(html).toContain('class="category-usage__label">ラッキー 1 ピース');
+    expect(html).toContain('class="category-usage__label">破壊 1 ピース');
+    expect(html).toContain('class="category-usage__ore">pearl × 1');
+    expect(html).toContain('class="category-usage__ore">iron × 1');
+    expect(html).toContain("result-cell--lucky\">ラ");
+    expect(html).toContain("result-cell--destroy\">破");
     expect(html).toContain("legend__item");
-    expect(html).toContain("legend__mark");
+    expect(html).toContain("legend__mark result-cell--lucky");
+    expect(html).toContain("legend__mark result-cell--destroy");
     expect(html).toContain(pearl.name);
     expect(html).toContain(iron.name);
+    expect(html.includes("使用した鉱石の個数")).toBe(false);
+    expect(html.includes("result-cell--0")).toBe(false);
     expect(html.includes("含む鉱石")).toBe(false);
     expect(html.includes("含まない鉱石")).toBe(false);
     expect(html.includes("使用ピース数")).toBe(false);
@@ -123,6 +130,70 @@ describe("保持IDと探索状況の文言", () => {
     expect(html.includes("後段の絞り込み")).toBe(false);
     expect(html.includes("ore-preview")).toBe(false);
     expect(html.includes("（左右反転）")).toBe(false);
+  });
+
+  it("属性内訳は優先順・個数降順・同数固定順で、鉱石を属性配下に字下げする", () => {
+    const flint = testOre("flint", [[0, 0]], { name: "火打ち石", category: "採掘" });
+    const copper = testOre("copper", [[0, 0]], { name: "銅鉱", category: "採掘" });
+    const ruby = testOre("ruby", [[0, 0]], { name: "ルビー", category: "会心" });
+    const ironOre = testOre("iron", [[0, 0]], { name: "鉄", category: "破壊" });
+    const sap = testOre("sapphire", [[0, 0]], { name: "サファイア", category: "スピード" });
+    const html = renderToStaticMarkup(
+      createElement(SolutionViewer, {
+        ores: [flint, copper, ruby, ironOre, sap],
+        boardWidth: 5,
+        boardHeight: 1,
+        items: [
+          {
+            key: "r:1",
+            runId: "r",
+            seq: "1",
+            solutionId: "ruby:0,0;flint:1,0;copper:2,0;iron:3,0;sapphire:4,0;",
+            placements: [
+              { oreId: "ruby", mirrored: false, cells: [[0, 0]] },
+              { oreId: "flint", mirrored: false, cells: [[1, 0]] },
+              { oreId: "copper", mirrored: false, cells: [[2, 0]] },
+              { oreId: "iron", mirrored: false, cells: [[3, 0]] },
+              { oreId: "sapphire", mirrored: false, cells: [[4, 0]] },
+            ],
+            usage: { flint: 2, copper: 2, ruby: 1, iron: 2, sapphire: 2 },
+            pieceCount: 9,
+            categories: ["採掘", "会心", "破壊", "スピード"],
+            categoryCounts: { 採掘: 4, 会心: 1, 破壊: 2, スピード: 2, 探検: 0 },
+          },
+        ],
+        page: 0,
+        totalMatched: 1n,
+        filter: { categoryPriorities: ["会心", "採掘"] },
+        onPageChange: () => undefined,
+        onFilterChange: () => undefined,
+      }),
+    );
+    const start = html.indexOf("category-usage");
+    const legend = html.indexOf('class="legend"');
+    const section = html.slice(start, legend);
+    const order = [
+      'class="category-usage__label">会心 1 ピース',
+      'class="category-usage__priority">優先1',
+      'class="category-usage__label">採掘 4 ピース',
+      'class="category-usage__priority">優先2',
+      'class="category-usage__ore">火打ち石 × 2',
+      'class="category-usage__ore">銅鉱 × 2',
+      'class="category-usage__label">破壊 2 ピース',
+      'class="category-usage__label">スピード 2 ピース',
+    ];
+    let pos = -1;
+    for (const token of order) {
+      const next = section.indexOf(token);
+      expect(next).toBeGreaterThan(pos);
+      pos = next;
+    }
+    expect(section.includes("探検")).toBe(false);
+    expect(html.includes("使用した鉱石の個数")).toBe(false);
+    expect(html).toContain("result-cell--crit\">会");
+    expect(html).toContain("result-cell--mining\">採");
+    expect(html).toContain("result-cell--destroy\">破");
+    expect(html).toContain("result-cell--speed\">ス");
   });
 
   it("優先順位なしでも旧鉱石フィルターUIは出さない", () => {
