@@ -5,7 +5,6 @@ export class WorkerPool implements SearchBackend {
   start(args: { job: SearchJob; workerCount: number; handlers: BackendHandlers }): {
     cancel: () => void;
     terminate: () => void;
-    countOnly: () => void;
   } {
     const count = Math.max(1, args.workerCount);
     const workers: Worker[] = [];
@@ -87,11 +86,6 @@ export class WorkerPool implements SearchBackend {
       cancel: () => {
         for (const worker of workers) {
           worker.postMessage({ type: "cancel" } satisfies WorkerInMessage);
-        }
-      },
-      countOnly: () => {
-        for (const worker of workers) {
-          worker.postMessage({ type: "count-only" } satisfies WorkerInMessage);
         }
       },
       terminate: () => {

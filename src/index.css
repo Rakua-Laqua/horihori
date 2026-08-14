@@ -136,8 +136,7 @@ label {
   gap: 0.5rem;
 }
 
-.ore-item,
-.legend__item {
+.ore-item {
   display: grid;
   grid-template-columns: minmax(8rem, 1fr) auto auto;
   gap: 0.5rem;
@@ -145,6 +144,38 @@ label {
   border: 1px dashed var(--line);
   padding: 0.4rem 0.6rem;
   border-radius: 8px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
+  align-items: center;
+}
+
+.legend__item {
+  display: inline-flex;
+  flex: 0 1 auto;
+  width: max-content;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.3rem;
+  border: 1px dashed var(--line);
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+}
+
+.legend__mark {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.15rem;
+  min-height: 1.15rem;
+  padding: 0 0.15rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .ore-preview {
@@ -278,7 +309,6 @@ label {
   min-width: 10rem;
 }
 
-.search-mode,
 .search-required {
   border: 1px dashed var(--line);
   border-radius: 8px;
@@ -290,7 +320,8 @@ label {
   align-items: center;
 }
 
-.search-required input[type="checkbox"] {
+.search-required input[type="checkbox"],
+.filters input[type="checkbox"] {
   width: auto;
   min-height: auto;
 }
@@ -357,8 +388,7 @@ textarea {
 }
 
 @media (max-width: 700px) {
-  .ore-item,
-  .legend__item {
+  .ore-item {
     grid-template-columns: 1fr;
   }
 

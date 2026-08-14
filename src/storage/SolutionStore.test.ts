@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SCHEMA_VERSION, SETTINGS_KEY, SOLUTION_DB_VERSION } from "../constants";
-import type { CompactSolution } from "../model/types";
+import { SCHEMA_VERSION, SOLUTION_DB_VERSION } from "../constants";
+import type { CompactPlacement, CompactSolution } from "../model/types";
 import { makeSolutionId } from "../solver/geometry";
 import { iron, pearl } from "../test/helpers";
 import {
@@ -9,7 +9,6 @@ import {
   seqKey,
   type SolutionStore,
 } from "./SolutionStore";
-import { loadSettings, saveSettings } from "./SettingsStorage";
 
 function dummySolution(index: number): CompactSolution {
   return {
@@ -19,6 +18,14 @@ function dummySolution(index: number): CompactSolution {
     pieceCount: 1,
     categories: ["ラッキー"],
   };
+}
+
+function place(oreId: string, x: number, y: number): CompactPlacement {
+  return { oreId, mirrored: false, cells: [[x, y]] };
+}
+
+function idOf(placements: CompactPlacement[]): string {
+  return makeSolutionId(placements);
 }
 
 function deleteDb(name: string): Promise<void> {
@@ -75,27 +82,67 @@ describe("SolutionStore", () => {
     expect(after?.status).not.toBe("completed");
   });
 
-  it("含む鉱石フィルターでページングできる", async () => {
-    const run = await store.createRun({ masterVersion: "1.0.0", conditionHash: "f", workerCount: 1 });
-    const pearlId = makeSolutionId(dummySolution(0).placements);
-    const ironPlacements = dummySolution(1).placements.map((placement) => ({ ...placement, oreId: "iron" }));
-    const ironId = makeSolutionId(ironPlacements);
-    await store.saveBatch(run.id, [pearlId, ironId]);
-    const page = await store.getPage(run.id, 0, 10, { ...emptyFilter(), includeOreIds: ["iron"] }, [pearl, iron]);
-    expect(page.totalMatched).toBe(1n);
-    expect(page.items[0].solutionId).toBe(ironId);
-    expect(page.items[0].usage.iron).toBe(1);
+  it("属性優先順位で全体を辞書式降順に並べてからページングする", async () => {
+    const run = await store.createRun({ masterVersion: "1.0.0", conditionHash: "rank", workerCount: 1 });
+    const seq0 = idOf([place("pearl", 0, 0), place("iron", 1, 0), place("iron", 2, 0), place("iron", 3, 0)]);
+    const seq1 = idOf([place("pearl", 0, 0), place("pearl", 1, 0), place("iron", 2, 0), place("iron", 3, 0)]);
+    const seq2 = idOf([place("pearl", 0, 0), place("pearl", 1, 0), place("pearl", 2, 0), place("iron", 3, 0)]);
+    const seq3 = idOf([place("pearl", 0, 1), place("pearl", 1, 1), place("iron", 2, 1), place("iron", 3, 1)]);
+    await store.saveBatch(run.id, [seq0, seq1, seq2, seq3]);
+    const ores = [pearl, iron];
+    const luckyFirst = { categoryPriorities: ["ラッキー", "破壊"] };
+    const page0 = await store.getPage(run.id, 0, 1, luckyFirst, ores);
+    const page1 = await store.getPage(run.id, 1, 1, luckyFirst, ores);
+    const pageRest = await store.getPage(run.id, 2, 2, luckyFirst, ores);
+    expect(page0.totalMatched).toBe(4n);
+    expect(page1.totalMatched).toBe(4n);
+    expect(page0.items[0].solutionId).toBe(seq2);
+    expect(page1.items[0].solutionId).toBe(seq1);
+    expect(pageRest.items.map((item) => item.solutionId)).toEqual([seq3, seq0]);
+    expect(page0.items[0].categoryCounts).toEqual({ ラッキー: 3, 破壊: 1 });
+    expect(page1.items[0].categoryCounts).toEqual({ ラッキー: 2, 破壊: 2 });
+
+    const destroyFirst = { categoryPriorities: ["破壊", "ラッキー"] };
+    const reversed = await store.getPage(run.id, 0, 4, destroyFirst, ores);
+    expect(reversed.items.map((item) => item.solutionId)).toEqual([seq0, seq1, seq3, seq2]);
+    expect(reversed.totalMatched).toBe(4n);
+
+    const natural = await store.getPage(run.id, 0, 4, emptyFilter(), ores);
+    expect(natural.items.map((item) => item.solutionId)).toEqual([seq0, seq1, seq2, seq3]);
+    expect(natural.totalMatched).toBe(4n);
   });
 
-  it("seqKeyは桁数境界でも数値順の辞書順になる", () => {
-    expect(seqKey(0n) < seqKey(1n)).toBe(true);
-    expect(seqKey(9n) < seqKey(10n)).toBe(true);
-    expect(seqKey(10n ** 23n - 1n) < seqKey(10n ** 23n)).toBe(true);
-    expect(seqKey(10n ** 24n - 1n) < seqKey(10n ** 24n)).toBe(true);
-    const values = [0n, 9n, 10n, 99n, 100n, 10n ** 24n - 1n, 10n ** 24n];
-    const sorted = [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    const byKey = [...values].sort((a, b) => (seqKey(a) < seqKey(b) ? -1 : seqKey(a) > seqKey(b) ? 1 : 0));
-    expect(byKey).toEqual(sorted);
+  it("ランキングキャッシュはsaveBatchとdeleteAllで無効化する", async () => {
+    const run = await store.createRun({ masterVersion: "1.0.0", conditionHash: "cache", workerCount: 1 });
+    const low = idOf([place("pearl", 0, 0)]);
+    const mid = idOf([place("pearl", 0, 0), place("pearl", 1, 0)]);
+    await store.saveBatch(run.id, [low, mid]);
+    const ores = [pearl, iron];
+    const filter = { categoryPriorities: ["ラッキー"] };
+    const before = await store.getPage(run.id, 0, 1, filter, ores);
+    expect(before.items[0].solutionId).toBe(mid);
+    const high = idOf([place("pearl", 0, 0), place("pearl", 1, 0), place("pearl", 2, 0)]);
+    await store.saveBatch(run.id, [high]);
+    const afterSave = await store.getPage(run.id, 0, 1, filter, ores);
+    expect(afterSave.totalMatched).toBe(3n);
+    expect(afterSave.items[0].solutionId).toBe(high);
+    await store.deleteAll();
+    const afterDelete = await store.getPage(run.id, 0, 10, filter, ores);
+    expect(afterDelete.items).toEqual([]);
+    expect(afterDelete.totalMatched).toBe(0n);
+  });
+
+  it("close後も同じDBから順位付きページを読める", async () => {
+    const run = await store.createRun({ masterVersion: "1.0.0", conditionHash: "close", workerCount: 1 });
+    const low = idOf([place("pearl", 0, 0)]);
+    const high = idOf([place("pearl", 0, 0), place("pearl", 1, 0)]);
+    await store.saveBatch(run.id, [low, high]);
+    const filter = { categoryPriorities: ["ラッキー"] };
+    expect((await store.getPage(run.id, 0, 1, filter, [pearl])).items[0].solutionId).toBe(high);
+    store.close();
+    const again = await store.getPage(run.id, 0, 2, filter, [pearl]);
+    expect(again.totalMatched).toBe(2n);
+    expect(again.items.map((item) => item.solutionId)).toEqual([high, low]);
   });
 
   it("新規レコードはIDのみ保存し鉱石マスターから復元する", async () => {
@@ -104,16 +151,14 @@ describe("SolutionStore", () => {
       conditionHash: "id-only",
       workerCount: 1,
       requiredCategories: ["ラッキー"],
-      retentionCap: 12,
-      retentionMode: "count",
     });
     expect(run.schemaVersion).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(3);
+    expect(SCHEMA_VERSION).toBe(4);
     expect(SOLUTION_DB_VERSION).toBe(1);
     expect(run.requiredCategories).toEqual(["ラッキー"]);
     expect("requiredOreId" in run).toBe(false);
-    expect(run.retentionCap).toBe(12);
-    expect(run.retentionMode).toBe("count");
+    expect("retentionCap" in run).toBe(false);
+    expect("retentionMode" in run).toBe(false);
     const id = makeSolutionId(dummySolution(0).placements);
     await store.saveBatch(run.id, [id]);
     const raw = await readAllSolutions(dbName);
@@ -122,6 +167,7 @@ describe("SolutionStore", () => {
     expect(page.items[0].usage.pearl).toBe(1);
     expect(page.items[0].placements[0].oreId).toBe("pearl");
     expect(page.items[0].pieceCount).toBe(1);
+    expect(page.items[0].categoryCounts).toEqual({ ラッキー: 1 });
   });
 
   it("旧フルレコードをレコード単位で読める", async () => {
@@ -138,13 +184,23 @@ describe("SolutionStore", () => {
       categories: legacy.categories,
     });
     await store.updateRun(run.id, { savedCount: "1" });
-    const page = await store.getPage(run.id, 0, 1, emptyFilter(), []);
+    const page = await store.getPage(run.id, 0, 1, emptyFilter(), [pearl]);
     expect(page.items[0].solutionId).toBe("legacy-full");
     expect(page.items[0].placements).toEqual(legacy.placements);
     expect(page.items[0].usage.pearl).toBe(1);
+    expect(page.items[0].categoryCounts).toEqual({ ラッキー: 1 });
   });
 
-  it("旧RunRecordは安全な既定へ正規化する", async () => {
+  it("壊れたIDは空値へfallbackする", async () => {
+    const run = await store.createRun({ masterVersion: "1.0.0", conditionHash: "bad", workerCount: 1 });
+    await store.saveBatch(run.id, ["not-a-valid-id"]);
+    const page = await store.getPage(run.id, 0, 1, { categoryPriorities: ["ラッキー"] }, [pearl]);
+    expect(page.items[0].placements).toEqual([]);
+    expect(page.items[0].categoryCounts).toEqual({});
+    expect(page.totalMatched).toBe(1n);
+  });
+
+  it("旧RunRecordは余分な旧フィールドを除いて復元できる", async () => {
     await store.createRun({ masterVersion: "1.0.0", conditionHash: "seed", workerCount: 1 });
     await store.deleteAll();
     await putRun(dbName, {
@@ -161,13 +217,16 @@ describe("SolutionStore", () => {
       endedAt: Date.now(),
       errorMessage: null,
       interruptReason: null,
+      retentionCap: 12,
+      retentionMode: "count",
     });
     const latest = await store.getLatestRun();
     expect(latest?.id).toBe("old-run");
+    expect(latest?.schemaVersion).toBe(1);
     expect(latest?.requiredCategories).toEqual([]);
     expect("requiredOreId" in (latest ?? {})).toBe(false);
-    expect(latest?.retentionCap).toBe(5000);
-    expect(latest?.retentionMode).toBe("stop");
+    expect("retentionCap" in (latest ?? {})).toBe(false);
+    expect("retentionMode" in (latest ?? {})).toBe(false);
   });
 
   it("旧requiredOreIdや不正なrequiredCategoriesは属性へ変換せず[]にする", async () => {
@@ -222,83 +281,15 @@ describe("SolutionStore", () => {
     expect("requiredOreId" in created).toBe(false);
   });
 
-  it("保持上限の不正値を整数clampする", async () => {
-    const nan = await store.createRun({ masterVersion: "1.0.0", conditionHash: "n", workerCount: 1, retentionCap: Number("x") });
-    const frac = await store.createRun({ masterVersion: "1.0.0", conditionHash: "f", workerCount: 1, retentionCap: 1.8 });
-    const zero = await store.createRun({ masterVersion: "1.0.0", conditionHash: "z", workerCount: 1, retentionCap: 0 });
-    const over = await store.createRun({ masterVersion: "1.0.0", conditionHash: "o", workerCount: 1, retentionCap: 99999 });
-    expect(nan.retentionCap).toBe(5000);
-    expect(frac.retentionCap).toBe(1);
-    expect(zero.retentionCap).toBe(1);
-    expect(over.retentionCap).toBe(50000);
-  });
-});
-
-describe("settings互換", () => {
-  const memory = new Map<string, string>();
-  const stub = {
-    getItem(key: string): string | null {
-      return memory.get(key) ?? null;
-    },
-    setItem(key: string, value: string): void {
-      memory.set(key, String(value));
-    },
-    removeItem(key: string): void {
-      memory.delete(key);
-    },
-  };
-  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-
-  beforeEach(() => {
-    memory.clear();
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      writable: true,
-      value: stub,
-    });
-  });
-
-  afterEach(() => {
-    memory.clear();
-    if (previousDescriptor) {
-      Object.defineProperty(globalThis, "localStorage", previousDescriptor);
-    } else {
-      Reflect.deleteProperty(globalThis, "localStorage");
-    }
-  });
-
-  it("旧requiredOreIdは属性へ変換せず[]へ移行する", () => {
-    localStorage.setItem(
-      SETTINGS_KEY,
-      JSON.stringify({
-        selectedOreIds: ["pearl"],
-        unlimited: true,
-        limits: {},
-        workerCount: 1,
-        requiredOreId: "pearl",
-      }),
-    );
-    const loaded = loadSettings();
-    expect(loaded?.requiredCategories).toEqual([]);
-    expect(loaded && "requiredOreId" in loaded).toBe(false);
-  });
-
-  it("requiredCategoriesは正規化して保存しrequiredOreIdを書かない", () => {
-    saveSettings({
-      board: { width: 1, height: 1, cells: [1] },
-      selectedOreIds: [],
-      unlimited: true,
-      limits: {},
-      workerCount: 1,
-      filter: emptyFilter(),
-      requiredCategories: ["会心", "採掘", "採掘"],
-      retentionCap: 5000,
-      retentionMode: "stop",
-    });
-    const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Record<string, unknown>;
-    expect(parsed.requiredCategories).toEqual(["採掘", "会心"]);
-    expect("requiredOreId" in parsed).toBe(false);
-    expect(loadSettings()?.requiredCategories).toEqual(["採掘", "会心"]);
+  it("seqKeyは桁数境界でも数値順の辞書順になる", () => {
+    expect(seqKey(0n) < seqKey(1n)).toBe(true);
+    expect(seqKey(9n) < seqKey(10n)).toBe(true);
+    expect(seqKey(10n ** 23n - 1n) < seqKey(10n ** 23n)).toBe(true);
+    expect(seqKey(10n ** 24n - 1n) < seqKey(10n ** 24n)).toBe(true);
+    const values = [0n, 9n, 10n, 99n, 100n, 10n ** 24n - 1n, 10n ** 24n];
+    const sorted = [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const byKey = [...values].sort((a, b) => (seqKey(a) < seqKey(b) ? -1 : seqKey(a) > seqKey(b) ? 1 : 0));
+    expect(byKey).toEqual(sorted);
   });
 });
 

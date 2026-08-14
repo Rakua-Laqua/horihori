@@ -8,7 +8,6 @@ const workerScope = self as unknown as {
 };
 
 let cancelled = false;
-let retaining = true;
 let ackWaiter: (() => void) | null = null;
 
 function post(message: WorkerOutMessage): void {
@@ -30,7 +29,6 @@ function resolveAck(): void {
 
 async function run(payload: WorkerStartPayload): Promise<void> {
   cancelled = false;
-  retaining = true;
   try {
     const problem = prepareProblem({
       board: {
@@ -45,12 +43,10 @@ async function run(payload: WorkerStartPayload): Promise<void> {
       batchSize: payload.batchSize || DEFAULT_BATCH_SIZE,
       requiredCategories: payload.requiredCategories,
       shouldStop: () => cancelled,
-      shouldRetain: () => retaining,
       onProgress: (found, nodes) => {
         post({ type: "progress", found: found.toString(), nodes: nodes.toString() });
       },
       onBatch: async (solutions, found, nodes) => {
-        if (!retaining) return;
         post({
           type: "batch",
           solutionIds: solutions.map((solution) => solution.id),
@@ -74,11 +70,6 @@ async function run(payload: WorkerStartPayload): Promise<void> {
 workerScope.addEventListener("message", (event) => {
   const message = event.data;
   if (message.type === "ack") {
-    resolveAck();
-    return;
-  }
-  if (message.type === "count-only") {
-    retaining = false;
     resolveAck();
     return;
   }

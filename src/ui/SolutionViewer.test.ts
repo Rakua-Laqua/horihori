@@ -1,9 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_RETENTION_CAP, PAGE_SIZE } from "../constants";
+import { PAGE_SIZE } from "../constants";
 import { emptyFilter } from "../storage/SolutionStore";
-import { pearl } from "../test/helpers";
+import { iron, pearl } from "../test/helpers";
+import type { StoredSolution } from "../model/types";
 import type { SessionSnapshot } from "../workers/messages";
 import { computePager, SolutionViewer } from "./SolutionViewer";
 import { SolverStatus, statusLabel } from "./SolverStatus";
@@ -50,8 +51,6 @@ const idleSnapshot: SessionSnapshot = {
   errorMessage: null,
   interruptReason: null,
   requiredCategories: [],
-  retentionCap: DEFAULT_RETENTION_CAP,
-  retentionMode: "stop",
 };
 
 function renderStatus(snapshot: SessionSnapshot): string {
@@ -65,13 +64,68 @@ function renderStatus(snapshot: SessionSnapshot): string {
   );
 }
 
+function sampleItem(): StoredSolution {
+  return {
+    key: "r:10",
+    runId: "r",
+    seq: "10",
+    solutionId: "pearl:0,0;iron:1,0;",
+    placements: [
+      { oreId: "pearl", mirrored: true, cells: [[0, 0]] },
+      { oreId: "iron", mirrored: false, cells: [[1, 0]] },
+    ],
+    usage: { pearl: 1, iron: 1 },
+    pieceCount: 2,
+    categories: ["ラッキー", "破壊"],
+    categoryCounts: { ラッキー: 1, 破壊: 1 },
+  };
+}
+
 describe("保持IDと探索状況の文言", () => {
   it("idleSnapshotはrequiredCategories配列を持ちrequiredOreIdを持たない", () => {
     expect(idleSnapshot.requiredCategories).toEqual([]);
     expect(Array.isArray(idleSnapshot.requiredCategories)).toBe(true);
     expect("requiredOreId" in idleSnapshot).toBe(false);
   });
-  it("後段フィルターは保持したID群だけが対象と明記する", () => {
+
+  it("属性優先順位チェックボックスとコンパクト凡例を描画し旧鉱石フィルターを出さない", () => {
+    const html = renderToStaticMarkup(
+      createElement(SolutionViewer, {
+        ores: [pearl, iron],
+        boardWidth: 2,
+        boardHeight: 1,
+        items: [sampleItem()],
+        page: 0,
+        totalMatched: 1n,
+        filter: { categoryPriorities: ["会心", "採掘"] },
+        onPageChange: () => undefined,
+        onFilterChange: () => undefined,
+      }),
+    );
+    expect(html).toContain("属性の優先順位");
+    expect(html).toContain("1が最優先");
+    expect(html).toContain("辞書式");
+    expect(html).toContain("優先1の差は下位属性の差より常に強い");
+    expect(html).toContain("1 会心");
+    expect(html).toContain("2 採掘");
+    expect(html).toContain("優先順位を全解除");
+    expect(html).toContain("属性別の配置鉱石ピース数");
+    expect(html).toContain("ラッキー 1 ピース");
+    expect(html).toContain("破壊 1 ピース");
+    expect(html).toContain("legend__item");
+    expect(html).toContain("legend__mark");
+    expect(html).toContain(pearl.name);
+    expect(html).toContain(iron.name);
+    expect(html.includes("含む鉱石")).toBe(false);
+    expect(html.includes("含まない鉱石")).toBe(false);
+    expect(html.includes("使用ピース数")).toBe(false);
+    expect(html.includes("特定鉱石")).toBe(false);
+    expect(html.includes("後段の絞り込み")).toBe(false);
+    expect(html.includes("ore-preview")).toBe(false);
+    expect(html.includes("（左右反転）")).toBe(false);
+  });
+
+  it("優先順位なしでも旧鉱石フィルターUIは出さない", () => {
     const html = renderToStaticMarkup(
       createElement(SolutionViewer, {
         ores: [pearl],
@@ -85,37 +139,23 @@ describe("保持IDと探索状況の文言", () => {
         onFilterChange: () => undefined,
       }),
     );
-    expect(html).toContain("後段の絞り込みは保持した解IDだけが対象です");
-    expect(html).toContain("探索時の必須属性条件とは別です");
+    expect(html).toContain("属性の優先順位");
     expect(html.includes("必須鉱石")).toBe(false);
+    expect(html.includes("含む鉱石")).toBe(false);
   });
 
-  it("stop上限は総数未確定と表示し全配置扱いにしない", () => {
-    const html = renderStatus({
-      ...idleSnapshot,
-      status: "cancelled",
-      interruptReason: "retention-cap",
-      foundCount: 8n,
-      savedCount: 5n,
-    });
-    expect(statusLabel({ ...idleSnapshot, status: "cancelled" })).toBe("停止");
-    expect(html).toContain("総数は未確定");
-    expect(html).toContain("保持済み解IDは 5 件");
-    expect(html.includes("全探索完了")).toBe(false);
-    expect(html.includes("全配置")).toBe(false);
-  });
-
-  it("count完走は全一致数と保持数を表示する", () => {
+  it("旧partial completedは全配置を名乗らず再計算を促す", () => {
     const html = renderStatus({
       ...idleSnapshot,
       status: "completed",
       foundCount: 12n,
       savedCount: 2n,
-      retentionMode: "count",
     });
     expect(html).toContain("全探索完了");
     expect(html).toContain("条件一致 12 件");
-    expect(html).toContain("保持済み解ID 2 件");
+    expect(html).toContain("保存済み解ID 2 件");
+    expect(html).toContain("全体最適は保証できません");
+    expect(html).toContain("再計算");
     expect(html.includes("全配置")).toBe(false);
   });
 
@@ -164,6 +204,7 @@ describe("保持IDと探索状況の文言", () => {
     });
     expect(cancelled).toContain("探索未完了。現在までに 2 件発見");
     expect(cancelled).toContain("2 件保存。");
+    expect(statusLabel({ ...idleSnapshot, status: "cancelled" })).toBe("停止");
     expect(quota).toContain("保存容量が不足したため探索を停止しました。");
     expect(quota).toContain("現在までに 3 件を保存しました。");
     expect(interrupted).toContain("前回の探索は未完了");

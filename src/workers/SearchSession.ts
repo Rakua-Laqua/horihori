@@ -1,5 +1,5 @@
-import { clampRetentionCap, DEFAULT_BATCH_SIZE, DEFAULT_RETENTION_CAP, normalizeRequiredCategories } from "../constants";
-import type { RetentionMode, SearchStatus } from "../model/types";
+import { DEFAULT_BATCH_SIZE, normalizeRequiredCategories } from "../constants";
+import type { SearchStatus } from "../model/types";
 import { isQuotaError, type SolutionStore } from "../storage/SolutionStore";
 import type { SearchBackend, SearchJob, SessionSnapshot } from "./messages";
 
@@ -20,14 +20,11 @@ export class SearchSession {
   private errorMessage: string | null = null;
   private interruptReason: string | null = null;
   private requiredCategories: string[] = [];
-  private retentionCap = DEFAULT_RETENTION_CAP;
-  private retentionMode: RetentionMode = "stop";
   private pendingSaves = 0;
   private activeWorkers = 0;
   private finishCalled = false;
   private terminal: SearchStatus | null = null;
-  private capNotified = false;
-  private handle: { cancel: () => void; terminate: () => void; countOnly: () => void } | null = null;
+  private handle: { cancel: () => void; terminate: () => void } | null = null;
   private saveChain: Promise<void> = Promise.resolve();
   private listeners = new Set<SessionListener>();
 
@@ -57,8 +54,6 @@ export class SearchSession {
       errorMessage: this.errorMessage,
       interruptReason: this.interruptReason,
       requiredCategories: this.requiredCategories.slice(),
-      retentionCap: this.retentionCap,
-      retentionMode: this.retentionMode,
     };
   }
 
@@ -85,8 +80,6 @@ export class SearchSession {
       this.errorMessage = latest.errorMessage;
       this.interruptReason = latest.interruptReason;
       this.requiredCategories = normalizeRequiredCategories(latest.requiredCategories).slice();
-      this.retentionCap = latest.retentionCap;
-      this.retentionMode = latest.retentionMode;
       if (recovered.some((run) => run.id === latest.id)) {
         this.status = "failed";
         this.interruptReason = "interrupted";
@@ -120,18 +113,13 @@ export class SearchSession {
       this.activeWorkers = 0;
       this.terminal = null;
       this.finishCalled = false;
-      this.capNotified = false;
       this.startedAt = Date.now();
       this.requiredCategories = normalizeRequiredCategories(job.requiredCategories).slice();
-      this.retentionCap = clampRetentionCap(job.retentionCap);
-      this.retentionMode = job.retentionMode === "count" ? "count" : "stop";
       const run = await this.store.createRun({
         masterVersion: job.masterVersion,
         conditionHash: job.conditionHash,
         workerCount: this.workerCount,
         requiredCategories: this.requiredCategories.slice(),
-        retentionCap: this.retentionCap,
-        retentionMode: this.retentionMode,
       });
       this.runId = run.id;
     } catch (error) {
@@ -235,20 +223,6 @@ export class SearchSession {
     return task;
   }
 
-  private notifyCapReached(): void {
-    if (this.capNotified) return;
-    this.capNotified = true;
-    if (this.retentionMode === "count") {
-      this.handle?.countOnly();
-      return;
-    }
-    if (!this.terminal) {
-      this.terminal = "cancelled";
-      this.interruptReason = "retention-cap";
-    }
-    this.handle?.cancel();
-  }
-
   private async saveBatch(solutionIds: string[]): Promise<void> {
     if (!this.runId || this.terminal === "failed") {
       this.pendingSaves -= 1;
@@ -256,14 +230,7 @@ export class SearchSession {
       throw new Error("save skipped");
     }
     try {
-      const cap = BigInt(this.retentionCap);
-      const room = cap > this.savedCount ? Number(cap - this.savedCount) : 0;
-      const ids = room <= 0 ? [] : solutionIds.slice(0, room);
-      if (ids.length === 0) {
-        this.notifyCapReached();
-        return;
-      }
-      const saved = await this.store.saveBatch(this.runId, ids);
+      const saved = await this.store.saveBatch(this.runId, solutionIds);
       this.savedCount = saved;
       if (this.foundCount < this.savedCount) this.foundCount = this.savedCount;
       await this.store.updateRun(this.runId, {
@@ -271,7 +238,6 @@ export class SearchSession {
         savedCount: this.savedCount.toString(),
         nodeCount: this.nodeCount.toString(),
       });
-      if (this.savedCount >= cap) this.notifyCapReached();
     } catch (error) {
       if (isQuotaError(error)) {
         this.fail(
@@ -356,9 +322,6 @@ export class SearchSession {
     this.errorMessage = null;
     this.interruptReason = null;
     this.requiredCategories = [];
-    this.retentionCap = DEFAULT_RETENTION_CAP;
-    this.retentionMode = "stop";
-    this.capNotified = false;
   }
 
   private emit(): void {

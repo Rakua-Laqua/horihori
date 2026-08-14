@@ -1,4 +1,4 @@
-import type { RetentionMode, SearchStatus } from "../model/types";
+import type { SearchStatus } from "../model/types";
 import type { Board, Ore } from "../model/types";
 
 export type WorkerInMessage =
@@ -7,8 +7,7 @@ export type WorkerInMessage =
       payload: WorkerStartPayload;
     }
   | { type: "cancel" }
-  | { type: "ack" }
-  | { type: "count-only" };
+  | { type: "ack" };
 
 export interface WorkerStartPayload {
   board: { width: number; height: number; cells: number[] };
@@ -35,8 +34,6 @@ export interface SearchJob {
   masterVersion: string;
   conditionHash: string;
   requiredCategories?: string[];
-  retentionCap?: number;
-  retentionMode?: RetentionMode;
 }
 
 export interface BackendHandlers {
@@ -55,7 +52,6 @@ export interface SearchBackend {
   start(args: { job: SearchJob; workerCount: number; handlers: BackendHandlers }): {
     cancel: () => void;
     terminate: () => void;
-    countOnly: () => void;
   };
 }
 
@@ -71,6 +67,4 @@ export interface SessionSnapshot {
   errorMessage: string | null;
   interruptReason: string | null;
   requiredCategories: string[];
-  retentionCap: number;
-  retentionMode: RetentionMode;
 }

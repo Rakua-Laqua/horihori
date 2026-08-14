@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { artBoard, orichalcum, pearl } from "../test/helpers";
 import type { CompactSolution } from "../model/types";
-import { createSolutionStore, isQuotaError, type SolutionStore } from "../storage/SolutionStore";
+import { createSolutionStore, emptyFilter, isQuotaError, type SolutionStore } from "../storage/SolutionStore";
 import type { SearchBackend, SearchJob, SessionSnapshot } from "./messages";
 import { SearchSession } from "./SearchSession";
 
@@ -45,21 +45,20 @@ function job(): SearchJob {
   };
 }
 
+function idleHandle(cancel: () => void = () => undefined): { cancel: () => void; terminate: () => void } {
+  return { cancel, terminate: () => undefined };
+}
+
 class ScriptedBackend implements SearchBackend {
   constructor(private readonly batches: CompactSolution[][]) {}
 
-  start(args: Parameters<SearchBackend["start"]>[0]): {
-    cancel: () => void;
-    terminate: () => void;
-    countOnly: () => void;
-  } {
+  start(args: Parameters<SearchBackend["start"]>[0]): { cancel: () => void; terminate: () => void } {
     let cancelled = false;
-    let countOnly = false;
     queueMicrotask(() => {
       void (async () => {
         let found = 0n;
         for (const batch of this.batches) {
-          if (cancelled || countOnly) break;
+          if (cancelled) break;
           found += BigInt(batch.length);
           args.handlers.onProgress({ found, nodes: 4n, workerId: 0 });
           try {
@@ -76,15 +75,9 @@ class ScriptedBackend implements SearchBackend {
         });
       })();
     });
-    return {
-      cancel: () => {
-        cancelled = true;
-      },
-      terminate: () => undefined,
-      countOnly: () => {
-        countOnly = true;
-      },
-    };
+    return idleHandle(() => {
+      cancelled = true;
+    });
   }
 }
 
@@ -229,19 +222,19 @@ describe("SearchSession", () => {
     expect(snapshot.foundCount).toBe(0n);
   });
 
-  it("複数Workerの保持件数は大域上限を超えずstopはretention-capで止める", async () => {
+  it("旧保持上限を超える複数Worker相当の全バッチを保存し完了時はfound=savedになる", async () => {
     const store = openStore();
-    const left = Array.from({ length: 8 }, (_, index) => dummy(index));
-    const right = Array.from({ length: 8 }, (_, index) => dummy(index + 20));
+    const left = Array.from({ length: 2600 }, (_, index) => dummy(index).id);
+    const right = Array.from({ length: 2600 }, (_, index) => dummy(index + 2600).id);
     const backend: SearchBackend = {
       start(args) {
         let cancelled = false;
         queueMicrotask(() => {
           void (async () => {
-            const run = async (batch: CompactSolution[], workerId: number) => {
+            const run = async (batch: string[], workerId: number) => {
               args.handlers.onProgress({ found: BigInt(batch.length), nodes: 3n, workerId });
               try {
-                await args.handlers.onBatch(batch.map((item) => item.id));
+                await args.handlers.onBatch(batch);
               } catch {
                 // ignore
               }
@@ -255,73 +248,21 @@ describe("SearchSession", () => {
             await Promise.all([run(left, 0), run(right, 1)]);
           })();
         });
-        return {
-          cancel: () => {
-            cancelled = true;
-          },
-          terminate: () => undefined,
-          countOnly: () => undefined,
-        };
+        return idleHandle(() => {
+          cancelled = true;
+        });
       },
     };
     const session = new SearchSession(store, backend);
     const finished = waitFor(session, (snapshot) => snapshot.status !== "running" && snapshot.status !== "idle");
-    await session.start({ ...job(), retentionCap: 5, retentionMode: "stop" }, 2);
-    const snapshot = await finished;
-    expect(snapshot.status).toBe("cancelled");
-    expect(snapshot.interruptReason).toBe("retention-cap");
-    expect(snapshot.savedCount).toBe(5n);
-    expect(snapshot.foundCount >= snapshot.savedCount).toBe(true);
-    const page = await store.getPage(snapshot.runId!, 0, 20, { includeOreIds: [], excludeOreIds: [], category: "", pieceCount: null, oreCountId: "", oreCountValue: null });
-    expect(page.totalMatched).toBe(5n);
-  });
-
-  it("countモードは上限後も一致数を完走し保持数は超えない", async () => {
-    const store = openStore();
-    const ids = Array.from({ length: 4 }, (_, index) => dummy(index).id);
-    const backend: SearchBackend = {
-      start(args) {
-        let cancelled = false;
-        let countOnly = false;
-        let countOnlyCalls = 0;
-        queueMicrotask(() => {
-          void (async () => {
-            args.handlers.onProgress({ found: 4n, nodes: 6n, workerId: 0 });
-            try {
-              await args.handlers.onBatch(ids);
-            } catch {
-              // ignore
-            }
-            if (!cancelled) {
-              args.handlers.onProgress({ found: 12n, nodes: 9n, workerId: 0 });
-              args.handlers.onWorkerDone({ found: 12n, nodes: 9n, workerId: 0, status: "completed" });
-            } else {
-              args.handlers.onWorkerDone({ found: 12n, nodes: 9n, workerId: 0, status: "cancelled" });
-            }
-          })();
-        });
-        return {
-          cancel: () => {
-            cancelled = true;
-          },
-          terminate: () => undefined,
-          countOnly: () => {
-            countOnly = true;
-            countOnlyCalls += 1;
-            void countOnly;
-          },
-        };
-      },
-    };
-    const session = new SearchSession(store, backend);
-    const finished = waitFor(session, (snapshot) => snapshot.status === "completed");
-    await session.start({ ...job(), retentionCap: 2, retentionMode: "count" }, 1);
+    await session.start(job(), 2);
     const snapshot = await finished;
     expect(snapshot.status).toBe("completed");
-    expect(snapshot.interruptReason).not.toBe("retention-cap");
-    expect(snapshot.savedCount).toBe(2n);
-    expect(snapshot.foundCount).toBe(12n);
-  });
+    expect(snapshot.savedCount).toBe(5200n);
+    expect(snapshot.foundCount).toBe(5200n);
+    const page = await store.getPage(snapshot.runId!, 0, 20, emptyFilter());
+    expect(page.totalMatched).toBe(5200n);
+  }, 30000);
 
   it("foundCountはWorker絶対値の合計でbatch長を加算しない", async () => {
     const store = openStore();
@@ -336,11 +277,7 @@ describe("SearchSession", () => {
             args.handlers.onWorkerDone({ found: 7n, nodes: 5n, workerId: 1, status: "completed" });
           })();
         });
-        return {
-          cancel: () => undefined,
-          terminate: () => undefined,
-          countOnly: () => undefined,
-        };
+        return idleHandle();
       },
     };
     const session = new SearchSession(store, backend);
@@ -361,11 +298,7 @@ describe("SearchSession", () => {
         queueMicrotask(() => {
           args.handlers.onWorkerDone({ found: 0n, nodes: 1n, workerId: 0, status: "completed" });
         });
-        return {
-          cancel: () => undefined,
-          terminate: () => undefined,
-          countOnly: () => undefined,
-        };
+        return idleHandle();
       },
     };
     const session = new SearchSession(store, backend);

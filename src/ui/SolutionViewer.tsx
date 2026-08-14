@@ -1,6 +1,5 @@
-import { PAGE_SIZE } from "../constants";
+import { PAGE_SIZE, CATEGORIES, toggleCategoryPriority } from "../constants";
 import type { Ore, SolutionFilter, StoredSolution } from "../model/types";
-import { OrePreview } from "./OrePreview";
 
 interface SolutionViewerProps {
   ores: Ore[];
@@ -55,129 +54,50 @@ export function SolutionViewer({
 }: SolutionViewerProps) {
   const pager = computePager(page, totalMatched, BigInt(PAGE_SIZE));
   const oreById = new Map(ores.map((ore) => [ore.id, ore]));
+  const priorities = filter.categoryPriorities;
 
   return (
     <section className="panel" aria-labelledby="result-heading">
       <h2 id="result-heading">探索結果</h2>
-      <fieldset className="filters">
-        <legend>絞り込み</legend>
+      <fieldset className="filters" disabled={disabled}>
+        <legend>属性の優先順位</legend>
         <p className="hint">
-          後段の絞り込みは保持した解IDだけが対象です。探索時の必須属性条件とは別です。
+          チェック順が優先順位で、1が最優先です。優先1属性の配置鉱石ピース数（セル数ではなく鉱石ピース数）の多い解を先にします。同数なら優先2、以下同様の辞書式順位です。優先1の差は下位属性の差より常に強いです。全て同数なら保存順です。優先順位が空のときは保存順のままページングします。
         </p>
-        <label>
-          含む鉱石
-          <select
-            value={filter.includeOreIds[0] ?? ""}
-            disabled={disabled}
-            onChange={(event) =>
-              onFilterChange({
-                ...filter,
-                includeOreIds: event.target.value ? [event.target.value] : [],
-              })
-            }
-          >
-            <option value="">指定なし</option>
-            {ores.map((ore) => (
-              <option key={ore.id} value={ore.id}>
-                {ore.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          含まない鉱石
-          <select
-            value={filter.excludeOreIds[0] ?? ""}
-            disabled={disabled}
-            onChange={(event) =>
-              onFilterChange({
-                ...filter,
-                excludeOreIds: event.target.value ? [event.target.value] : [],
-              })
-            }
-          >
-            <option value="">指定なし</option>
-            {ores.map((ore) => (
-              <option key={ore.id} value={ore.id}>
-                {ore.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          属性
-          <select
-            value={filter.category}
-            disabled={disabled}
-            onChange={(event) => onFilterChange({ ...filter, category: event.target.value })}
-          >
-            <option value="">指定なし</option>
-            {[...new Set(ores.map((ore) => ore.category))].map((category) => (
-              <option key={category} value={category}>
-                {category}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          使用ピース数
-          <input
-            type="number"
-            min={1}
-            disabled={disabled}
-            value={filter.pieceCount ?? ""}
-            onChange={(event) =>
-              onFilterChange({
-                ...filter,
-                pieceCount: event.target.value === "" ? null : Number(event.target.value),
-              })
-            }
-          />
-        </label>
-        <label>
-          特定鉱石
-          <select
-            value={filter.oreCountId}
-            disabled={disabled}
-            onChange={(event) => onFilterChange({ ...filter, oreCountId: event.target.value })}
-          >
-            <option value="">指定なし</option>
-            {ores.map((ore) => (
-              <option key={ore.id} value={ore.id}>
-                {ore.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          特定鉱石の個数
-          <input
-            type="number"
-            min={0}
-            disabled={disabled || !filter.oreCountId}
-            value={filter.oreCountValue ?? ""}
-            onChange={(event) =>
-              onFilterChange({
-                ...filter,
-                oreCountValue: event.target.value === "" ? null : Number(event.target.value),
-              })
-            }
-          />
-        </label>
+        {CATEGORIES.map((category) => {
+          const rank = priorities.indexOf(category);
+          return (
+            <label key={category} className="check-label">
+              <input
+                type="checkbox"
+                checked={rank >= 0}
+                disabled={disabled}
+                aria-label={rank >= 0 ? `${category} 優先${rank + 1}` : category}
+                onChange={() =>
+                  onFilterChange({
+                    categoryPriorities: toggleCategoryPriority(priorities, category),
+                  })
+                }
+              />
+              {rank >= 0 ? `${rank + 1} ${category}` : category}
+            </label>
+          );
+        })}
+        <button
+          type="button"
+          disabled={disabled || priorities.length === 0}
+          onClick={() => onFilterChange({ categoryPriorities: [] })}
+        >
+          優先順位を全解除
+        </button>
       </fieldset>
       <p role="status">表示対象 {totalMatched.toString()} 件（この画面には現在ページのみ読み込み）</p>
       <div className="button-row">
         <button type="button" disabled={disabled || page <= 0} onClick={() => onPageChange(page - 1)}>
           前へ
         </button>
-        <span>
-          {pager.label}
-        </span>
-        <button
-          type="button"
-          disabled={disabled || !pager.canNext}
-          onClick={() => onPageChange(page + 1)}
-        >
+        <span>{pager.label}</span>
+        <button type="button" disabled={disabled || !pager.canNext} onClick={() => onPageChange(page + 1)}>
           次へ
         </button>
       </div>
@@ -223,12 +143,15 @@ function SolutionBoard({
     const ore = oreById.get(oreId);
     return `${ore?.name ?? oreId} × ${count}`;
   });
+  const categoryLines = CATEGORIES.filter((category) => (solution.categoryCounts[category] ?? 0) > 0).map(
+    (category) => `${category} ${solution.categoryCounts[category]} ピース`,
+  );
   return (
     <div className="solution__layout">
       <div
         className="board board--result"
         role="img"
-        aria-label={`配置図 ${usage.join("、")}`}
+        aria-label={`配置図 ${usage.join("、")}。属性別の配置鉱石ピース数 ${categoryLines.join("、")}`}
         style={{ gridTemplateColumns: `repeat(${width}, minmax(1.6rem, 2rem))` }}
       >
         {Array.from({ length: height }, (_, y) =>
@@ -246,22 +169,29 @@ function SolutionBoard({
           }),
         )}
       </div>
+      <p className="hint">使用した鉱石の個数（鉱石ピース数）</p>
       <ul className="usage-list">
         {usage.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      <p className="hint">属性別の配置鉱石ピース数</p>
+      <ul className="usage-list" aria-label="属性別の配置鉱石ピース数">
+        {categoryLines.map((line) => (
           <li key={line}>{line}</li>
         ))}
       </ul>
       <div className="legend">
         {solution.placements.map((placement, index) => {
           const ore = oreById.get(placement.oreId);
+          const letter = pieceLabel(index);
+          const name = ore?.name ?? placement.oreId;
           return (
             <div key={`${placement.oreId}-${index}`} className="legend__item">
-              <span className={`result-cell result-cell--${index % 8}`}>{pieceLabel(index)}</span>
-              <span>
-                {ore?.name ?? placement.oreId}
-                {placement.mirrored ? "（左右反転）" : ""}
+              <span className={`legend__mark result-cell--${index % 8}`} aria-hidden="true">
+                {letter}
               </span>
-              {ore ? <OrePreview cells={ore.cells} name={ore.name} /> : null}
+              <span>{name}</span>
             </div>
           );
         })}

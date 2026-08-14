@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { clampRetentionCap, CATEGORIES, DEFAULT_BATCH_SIZE, DEFAULT_BOARD_SIZE, DEFAULT_RETENTION_CAP, normalizeRequiredCategories, PAGE_SIZE } from "./constants";
+import { CATEGORIES, DEFAULT_BATCH_SIZE, DEFAULT_BOARD_SIZE, normalizeCategoryPriorities, normalizeRequiredCategories, PAGE_SIZE, toggleCategoryPriority } from "./constants";
 import { loadOreMaster } from "./data/loadOres";
 import {
   cloneBoard,
@@ -13,7 +13,7 @@ import {
   toggleCell,
 } from "./model/board";
 import { hashConditions } from "./model/hash";
-import type { Board, OreMaster, RetentionMode, SolutionFilter, StoredSolution } from "./model/types";
+import type { Board, OreMaster, SolutionFilter, StoredSolution } from "./model/types";
 import { precheck } from "./solver/feasibility";
 import {
   defaultFilter,
@@ -53,8 +53,6 @@ const idleSnapshot: SessionSnapshot = {
   errorMessage: null,
   interruptReason: null,
   requiredCategories: [],
-  retentionCap: DEFAULT_RETENTION_CAP,
-  retentionMode: "stop",
 };
 
 export function App() {
@@ -70,8 +68,6 @@ export function App() {
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [workerCount, setWorkerCount] = useState(defaultWorkerCount);
   const [requiredCategories, setRequiredCategories] = useState<string[]>([]);
-  const [retentionCapText, setRetentionCapText] = useState(String(DEFAULT_RETENTION_CAP));
-  const [retentionMode, setRetentionMode] = useState<RetentionMode>("stop");
   const [filter, setFilter] = useState<SolutionFilter>(() => defaultFilter());
   const [snapshot, setSnapshot] = useState<SessionSnapshot>(idleSnapshot);
   const [now, setNow] = useState(Date.now());
@@ -109,9 +105,7 @@ export function App() {
         setUnlimited(saved?.unlimited ?? true);
         setLimits(initialLimits);
         setWorkerCount(saved?.workerCount ?? defaultWorkerCount());
-        setRequiredCategories(normalizeRequiredCategories(saved?.requiredCategories));
-        setRetentionCapText(String(saved?.retentionCap ?? DEFAULT_RETENTION_CAP));
-        setRetentionMode(saved?.retentionMode === "count" ? "count" : "stop");
+        setRequiredCategories(normalizeCategoryPriorities(saved?.requiredCategories));
         setFilter(saved?.filter ?? defaultFilter());
       })
       .catch((error: unknown) => {
@@ -153,10 +147,8 @@ export function App() {
       workerCount,
       filter,
       requiredCategories,
-      retentionCap: clampRetentionCap(retentionCapText),
-      retentionMode,
     });
-  }, [board, selected, unlimited, limits, workerCount, filter, requiredCategories, retentionCapText, retentionMode, master]);
+  }, [board, selected, unlimited, limits, workerCount, filter, requiredCategories, master]);
 
   useEffect(() => {
     let cancelled = false;
@@ -212,14 +204,14 @@ export function App() {
 
   const startSearch = async (): Promise<void> => {
     setPrecheckMessage(null);
-    const cap = clampRetentionCap(retentionCapText);
-    setRetentionCapText(String(cap));
+    const clickOrder = normalizeCategoryPriorities(requiredCategories);
     const categories = normalizeRequiredCategories(requiredCategories);
     const check = precheck(board, selectedOres, unlimited ? null : limits, categories);
     if (!check.ok) {
       setPrecheckMessage(check.message);
       return;
     }
+    setFilter({ categoryPriorities: clickOrder });
     setPage(0);
     setPageItems([]);
     setTotalMatched(0n);
@@ -242,8 +234,6 @@ export function App() {
             requiredCategories: categories,
           }),
           requiredCategories: categories,
-          retentionCap: cap,
-          retentionMode,
         },
         workerCount,
       );
@@ -276,7 +266,7 @@ export function App() {
         <h1>ほりほりドリル 全埋め配置ソルバー</h1>
         <p>
           対象マスを鉱石で隙間なく埋める配置を、このブラウザ内の Worker
-          だけで探索します。必須属性のAND条件に一致する解だけを数え、解IDは大域上限の範囲で保持します。
+          だけで探索します。必須属性のAND条件に一致する解だけを数え、一致した解IDは上限なく IndexedDB へ保存します。
         </p>
       </header>
       <BoardEditor
@@ -362,70 +352,28 @@ export function App() {
           </label>
           <fieldset className="search-required" disabled={searching} aria-describedby="required-category-help">
             <legend>必須属性</legend>
-            {CATEGORIES.map((category) => (
-              <label key={category} className="check-label">
-                <input
-                  type="checkbox"
-                  checked={requiredCategories.includes(category)}
-                  disabled={searching}
-                  onChange={() => {
-                    setRequiredCategories((cur) =>
-                      normalizeRequiredCategories(
-                        cur.includes(category) ? cur.filter((item) => item !== category) : [...cur, category],
-                      ),
-                    );
-                  }}
-                />
-                {category}
-              </label>
-            ))}
-          </fieldset>
-          <label>
-            保持上限
-            <input
-              type="number"
-              min={1}
-              max={50000}
-              value={retentionCapText}
-              disabled={searching}
-              aria-describedby="retention-help"
-              onChange={(event) => setRetentionCapText(event.target.value)}
-            />
-          </label>
-          <fieldset className="search-mode" disabled={searching}>
-            <legend>上限到達時</legend>
-            <label className="check-label">
-              <input
-                type="radio"
-                name="retention-mode"
-                value="stop"
-                checked={retentionMode === "stop"}
-                disabled={searching}
-                onChange={() => setRetentionMode("stop")}
-              />
-              停止（stop）
-            </label>
-            <label className="check-label">
-              <input
-                type="radio"
-                name="retention-mode"
-                value="count"
-                checked={retentionMode === "count"}
-                disabled={searching}
-                onChange={() => setRetentionMode("count")}
-              />
-              総数だけ数える（count）
-            </label>
+            {CATEGORIES.map((category) => {
+              const rank = requiredCategories.indexOf(category);
+              return (
+                <label key={category} className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={rank >= 0}
+                    disabled={searching}
+                    aria-label={rank >= 0 ? `${category} 選択順${rank + 1}` : category}
+                    onChange={() => setRequiredCategories((cur) => toggleCategoryPriority(cur, category))}
+                  />
+                  {rank >= 0 ? `${rank + 1} ${category}` : category}
+                </label>
+              );
+            })}
           </fieldset>
         </div>
         <p id="worker-help" className="hint">
           端末の hardwareConcurrency を参考にした初期値です。スマートフォンでは少なめにしています。
         </p>
         <p id="required-category-help" className="hint">
-          必須属性は複数選択できます。選んだ全属性を各1個以上含む解だけを一致解とします（AND条件）。0個選択は条件なしです。
-        </p>
-        <p id="retention-help" className="hint">
-          保持上限は開始時に1〜50000へ丸めます。既定は5000件・stopです。stopは上限で探索を止め、countはID保持を止めて一致総数を最後まで数えます。
+          必須属性は複数選択できます。選んだ全属性を各1個以上含む解だけを一致解とします（AND条件）。0個選択は条件なしです。選択順が結果の優先順位、1が最優先です。
         </p>
         <div className="button-row">
           <button type="button" className="primary" onClick={() => void startSearch()} disabled={searching}>

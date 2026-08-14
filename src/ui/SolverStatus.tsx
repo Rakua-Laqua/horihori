@@ -24,9 +24,8 @@ export function SolverStatus({ snapshot, searching, precheckMessage, onStop }: S
   const complete = snapshot.status === "completed";
   const incomplete = snapshot.status === "cancelled" || snapshot.status === "failed";
   const allMatchingRetained = complete && snapshot.foundCount === snapshot.savedCount;
-  const countedBeyondRetention = complete && snapshot.foundCount > snapshot.savedCount;
+  const partialCompleted = complete && snapshot.foundCount > snapshot.savedCount;
   const none = complete && snapshot.foundCount === 0n;
-  const retentionCapStop = snapshot.interruptReason === "retention-cap";
 
   return (
     <section className="panel" aria-labelledby="status-heading">
@@ -42,18 +41,13 @@ export function SolverStatus({ snapshot, searching, precheckMessage, onStop }: S
       {none ? (
         <p role="status">条件を満たす全埋め配置はありません。</p>
       ) : null}
-      {countedBeyondRetention ? (
+      {partialCompleted ? (
         <p role="status">
-          条件一致 {formatCount(snapshot.foundCount)} 件、保持済み解ID {formatCount(snapshot.savedCount)} 件。
+          条件一致 {formatCount(snapshot.foundCount)} 件、保存済み解ID {formatCount(snapshot.savedCount)}{" "}
+          件。保存していない解があるため、属性優先順位による全体最適は保証できません。全件保存で再計算してください。
         </p>
       ) : null}
-      {retentionCapStop ? (
-        <p role="status">
-          保持上限に達したため探索を停止しました。条件一致の総数は未確定です。保持済み解IDは{" "}
-          {formatCount(snapshot.savedCount)} 件です。
-        </p>
-      ) : null}
-      {incomplete && !retentionCapStop ? (
+      {incomplete ? (
         <p role="status">
           探索未完了。現在までに {formatCount(snapshot.foundCount)} 件発見、
           {formatCount(snapshot.savedCount)} 件保存。
@@ -95,7 +89,7 @@ export function SolverStatus({ snapshot, searching, precheckMessage, onStop }: S
         停止
       </button>
       <p className="hint">
-        条件一致の総数は探索が完走するまで確定表示しません。保持上限で停止した場合は総数未確定です。計算は GitHub Pages
+        条件一致の総数は探索が完走するまで確定表示しません。保存容量不足で停止した場合は探索未完了です。計算は GitHub Pages
         ではなく、この端末のブラウザ内だけで実行されます。
       </p>
     </section>

@@ -1,6 +1,6 @@
-import { BOARD_SNAPSHOT_KEY, DEFAULT_RETENTION_CAP, normalizeRequiredCategories, SETTINGS_KEY } from "../constants";
+import { BOARD_SNAPSHOT_KEY, normalizeCategoryPriorities, SETTINGS_KEY } from "../constants";
 import { deserializeBoard, serializeBoard } from "../model/board";
-import type { Board, RetentionMode, SolutionFilter } from "../model/types";
+import type { Board, SolutionFilter } from "../model/types";
 import { emptyFilter } from "./SolutionStore";
 
 export interface PersistedSettings {
@@ -11,8 +11,13 @@ export interface PersistedSettings {
   workerCount: number;
   filter: SolutionFilter;
   requiredCategories: string[];
-  retentionCap: number;
-  retentionMode: RetentionMode;
+}
+
+function readFilter(raw: unknown): SolutionFilter {
+  if (!raw || typeof raw !== "object") return emptyFilter();
+  const categoryPriorities = (raw as { categoryPriorities?: unknown }).categoryPriorities;
+  if (!Array.isArray(categoryPriorities)) return emptyFilter();
+  return { categoryPriorities: normalizeCategoryPriorities(categoryPriorities) };
 }
 
 export function loadSettings(): PersistedSettings | null {
@@ -26,10 +31,8 @@ export function loadSettings(): PersistedSettings | null {
       unlimited: parsed.unlimited ?? true,
       limits: parsed.limits ?? {},
       workerCount: parsed.workerCount ?? 1,
-      filter: parsed.filter ?? emptyFilter(),
-      requiredCategories: normalizeRequiredCategories(parsed.requiredCategories),
-      retentionCap: parsed.retentionCap == null ? DEFAULT_RETENTION_CAP : parsed.retentionCap,
-      retentionMode: parsed.retentionMode === "count" ? "count" : "stop",
+      filter: readFilter(parsed.filter),
+      requiredCategories: normalizeCategoryPriorities(parsed.requiredCategories),
     };
   } catch {
     return null;
@@ -41,7 +44,10 @@ export function saveSettings(settings: PersistedSettings): void {
     SETTINGS_KEY,
     JSON.stringify({
       ...settings,
-      requiredCategories: normalizeRequiredCategories(settings.requiredCategories),
+      requiredCategories: normalizeCategoryPriorities(settings.requiredCategories),
+      filter: {
+        categoryPriorities: normalizeCategoryPriorities(settings.filter?.categoryPriorities),
+      },
     }),
   );
 }

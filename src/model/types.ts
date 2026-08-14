@@ -41,15 +41,8 @@ export interface CompactSolution {
 
 export type SearchStatus = "running" | "completed" | "cancelled" | "failed";
 
-export type RetentionMode = "stop" | "count";
-
 export interface SolutionFilter {
-  includeOreIds: string[];
-  excludeOreIds: string[];
-  category: string;
-  pieceCount: number | null;
-  oreCountId: string;
-  oreCountValue: number | null;
+  categoryPriorities: string[];
 }
 
 export interface RunRecord {
@@ -67,8 +60,6 @@ export interface RunRecord {
   errorMessage: string | null;
   interruptReason: string | null;
   requiredCategories: string[];
-  retentionCap: number;
-  retentionMode: RetentionMode;
 }
 
 export interface StoredSolution {
@@ -80,4 +71,5 @@ export interface StoredSolution {
   usage: Record<string, number>;
   pieceCount: number;
   categories: string[];
+  categoryCounts: Record<string, number>;
 }
