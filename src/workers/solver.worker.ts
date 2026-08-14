@@ -43,7 +43,7 @@ async function run(payload: WorkerStartPayload): Promise<void> {
     });
     const stats = await solvePartition(problem, payload.partitionIndex, payload.partitionCount, {
       batchSize: payload.batchSize || DEFAULT_BATCH_SIZE,
-      requiredOreId: payload.requiredOreId,
+      requiredCategories: payload.requiredCategories,
       shouldStop: () => cancelled,
       shouldRetain: () => retaining,
       onProgress: (found, nodes) => {

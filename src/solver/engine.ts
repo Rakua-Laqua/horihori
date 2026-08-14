@@ -1,3 +1,4 @@
+import { normalizeRequiredCategories } from "../constants";
 import { TARGET } from "../model/board";
 import type { Board, CompactPlacement, CompactSolution, Ore } from "../model/types";
 import { canSumTo } from "./feasibility";
@@ -41,7 +42,7 @@ export interface SolveOptions {
   onProgress?: (found: bigint, nodes: bigint) => void;
   yieldEvery?: number;
   yieldFn?: () => void | Promise<void>;
-  requiredOreId?: string | null;
+  requiredCategories?: string[];
   shouldRetain?: () => boolean;
 }
 
@@ -346,19 +347,28 @@ export async function solvePartition(
   const stack: number[] = [];
   let emptyCount = problem.targetCount;
   let nodeSinceProgress = 0;
-  const requiredOreId = options.requiredOreId || null;
-  const requiredOreIndex = requiredOreId ? problem.oreIds.indexOf(requiredOreId) : -2;
+  const requiredCategories = normalizeRequiredCategories(options.requiredCategories);
+  const requiredIndex = new Map<string, number>();
+  for (let i = 0; i < requiredCategories.length; i++) {
+    requiredIndex.set(requiredCategories[i], i);
+  }
+  const requiredCounts = new Int32Array(requiredCategories.length);
+  let requiredSatisfied = 0;
 
   const retaining = (): boolean => options.shouldRetain?.() ?? true;
 
-  const stackHasRequired = (): boolean => {
-    if (!requiredOreId) return true;
-    if (requiredOreIndex < 0) return false;
-    for (let i = 0; i < stack.length; i++) {
-      if (problem.placements[stack[i]].oreIndex === requiredOreIndex) return true;
-    }
-    return false;
+  const bumpRequired = (placementIndex: number, delta: 1 | -1): void => {
+    const idx = requiredIndex.get(problem.oreCategories[problem.placements[placementIndex].oreIndex]);
+    if (idx === undefined) return;
+    const before = requiredCounts[idx];
+    const after = before + delta;
+    requiredCounts[idx] = after;
+    if (before === 0 && after > 0) requiredSatisfied += 1;
+    if (before > 0 && after === 0) requiredSatisfied -= 1;
   };
+
+  const meetsRequired = (): boolean =>
+    requiredCategories.length === 0 || requiredSatisfied === requiredCategories.length;
 
   const flush = async (force = false): Promise<void> => {
     if (!retaining()) {
@@ -373,7 +383,7 @@ export async function solvePartition(
   };
 
   const accept = async (): Promise<void> => {
-    if (!stackHasRequired()) return;
+    if (!meetsRequired()) return;
     found += 1n;
     if (!retaining()) return;
     buffer.push(buildSolution(problem, stack));
@@ -386,10 +396,12 @@ export async function solvePartition(
     if (remaining[placement.oreIndex] > 0) remaining[placement.oreIndex] -= 1;
     emptyCount -= placement.cells.length;
     stack.push(placementIndex);
+    bumpRequired(placementIndex, 1);
   };
 
   const unplace = (placementIndex: number): void => {
     const placement = problem.placements[placementIndex];
+    bumpRequired(placementIndex, -1);
     stack.pop();
     emptyCount += placement.cells.length;
     if (problem.initialRemaining[placement.oreIndex] >= 0) remaining[placement.oreIndex] += 1;

@@ -351,4 +351,51 @@ describe("SearchSession", () => {
     expect(snapshot.savedCount).toBe(2n);
     expect(snapshot.nodeCount).toBe(9n);
   });
+
+  it("requiredCategoriesは正規化して参照を共有せずbackend.startへ上書きする", async () => {
+    const store = openStore();
+    let received: SearchJob | undefined;
+    const backend: SearchBackend = {
+      start(args) {
+        received = args.job;
+        queueMicrotask(() => {
+          args.handlers.onWorkerDone({ found: 0n, nodes: 1n, workerId: 0, status: "completed" });
+        });
+        return {
+          cancel: () => undefined,
+          terminate: () => undefined,
+          countOnly: () => undefined,
+        };
+      },
+    };
+    const session = new SearchSession(store, backend);
+    const finished = waitFor(session, (snapshot) => snapshot.status === "completed");
+    const input = ["会心", "採掘", "採掘", "invalid"];
+    await session.start({ ...job(), requiredCategories: input }, 1);
+    const snapshot = await finished;
+    expect(received?.requiredCategories).toEqual(["採掘", "会心"]);
+    expect(received?.requiredCategories).not.toBe(input);
+    expect(snapshot.requiredCategories).toEqual(["採掘", "会心"]);
+    expect(snapshot.requiredCategories).not.toBe(received?.requiredCategories);
+    expect("requiredOreId" in snapshot).toBe(false);
+    snapshot.requiredCategories.push("破壊");
+    expect(session.snapshot().requiredCategories).toEqual(["採掘", "会心"]);
+    input.push("爆発");
+    expect(session.snapshot().requiredCategories).toEqual(["採掘", "会心"]);
+  });
+
+  it("restoreのrequiredCategoriesは参照を共有しない", async () => {
+    const store = openStore();
+    await store.createRun({
+      masterVersion: "1.0.0",
+      conditionHash: "x",
+      workerCount: 2,
+      requiredCategories: ["会心", "採掘"],
+    });
+    const session = new SearchSession(store, new ScriptedBackend([]));
+    const snapshot = await session.restoreFromStore();
+    expect(snapshot.requiredCategories).toEqual(["採掘", "会心"]);
+    snapshot.requiredCategories.push("破壊");
+    expect(session.snapshot().requiredCategories).toEqual(["採掘", "会心"]);
+  });
 });

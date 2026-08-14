@@ -49,7 +49,7 @@ const idleSnapshot: SessionSnapshot = {
   elapsedMs: 0,
   errorMessage: null,
   interruptReason: null,
-  requiredOreId: null,
+  requiredCategories: [],
   retentionCap: DEFAULT_RETENTION_CAP,
   retentionMode: "stop",
 };
@@ -66,6 +66,11 @@ function renderStatus(snapshot: SessionSnapshot): string {
 }
 
 describe("保持IDと探索状況の文言", () => {
+  it("idleSnapshotはrequiredCategories配列を持ちrequiredOreIdを持たない", () => {
+    expect(idleSnapshot.requiredCategories).toEqual([]);
+    expect(Array.isArray(idleSnapshot.requiredCategories)).toBe(true);
+    expect("requiredOreId" in idleSnapshot).toBe(false);
+  });
   it("後段フィルターは保持したID群だけが対象と明記する", () => {
     const html = renderToStaticMarkup(
       createElement(SolutionViewer, {
@@ -81,7 +86,8 @@ describe("保持IDと探索状況の文言", () => {
       }),
     );
     expect(html).toContain("後段の絞り込みは保持した解IDだけが対象です");
-    expect(html).toContain("探索時の必須鉱石条件とは別です");
+    expect(html).toContain("探索時の必須属性条件とは別です");
+    expect(html.includes("必須鉱石")).toBe(false);
   });
 
   it("stop上限は総数未確定と表示し全配置扱いにしない", () => {

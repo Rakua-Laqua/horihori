@@ -17,7 +17,7 @@ export interface WorkerStartPayload {
   partitionIndex: number;
   partitionCount: number;
   batchSize: number;
-  requiredOreId: string | null;
+  requiredCategories: string[];
 }
 
 export type WorkerOutMessage =
@@ -34,7 +34,7 @@ export interface SearchJob {
   batchSize: number;
   masterVersion: string;
   conditionHash: string;
-  requiredOreId?: string | null;
+  requiredCategories?: string[];
   retentionCap?: number;
   retentionMode?: RetentionMode;
 }
@@ -70,7 +70,7 @@ export interface SessionSnapshot {
   elapsedMs: number;
   errorMessage: string | null;
   interruptReason: string | null;
-  requiredOreId: string | null;
+  requiredCategories: string[];
   retentionCap: number;
   retentionMode: RetentionMode;
 }

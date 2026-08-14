@@ -278,7 +278,8 @@ label {
   min-width: 10rem;
 }
 
-.search-mode {
+.search-mode,
+.search-required {
   border: 1px dashed var(--line);
   border-radius: 8px;
   padding: 0.4rem 0.6rem;
@@ -287,6 +288,11 @@ label {
   flex-wrap: wrap;
   gap: 0.5rem 0.75rem;
   align-items: center;
+}
+
+.search-required input[type="checkbox"] {
+  width: auto;
+  min-height: auto;
 }
 
 .filters input,

@@ -77,7 +77,7 @@ export class WorkerPool implements SearchBackend {
           partitionIndex: i,
           partitionCount: count,
           batchSize: args.job.batchSize,
-          requiredOreId: args.job.requiredOreId ?? null,
+          requiredCategories: [...(args.job.requiredCategories ?? [])],
         },
       } satisfies WorkerInMessage);
       workers.push(worker);

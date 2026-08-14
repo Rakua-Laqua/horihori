@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 export const DEFAULT_BOARD_SIZE = 7;
 export const DEFAULT_BATCH_SIZE = 2000;
 export const PAGE_SIZE = 20;
@@ -30,3 +30,12 @@ export const CATEGORIES = [
 ] as const;
 
 export type Category = (typeof CATEGORIES)[number];
+
+export function normalizeRequiredCategories(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const present = new Set<string>();
+  for (const item of value) {
+    if (typeof item === "string") present.add(item);
+  }
+  return CATEGORIES.filter((category) => present.has(category));
+}

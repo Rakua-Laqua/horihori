@@ -1,3 +1,5 @@
+import { normalizeRequiredCategories } from "../constants";
+
 export function hashConditions(input: {
   width: number;
   height: number;
@@ -6,7 +8,7 @@ export function hashConditions(input: {
   unlimited: boolean;
   limits: Record<string, number>;
   masterVersion: string;
-  requiredOreId?: string | null;
+  requiredCategories?: string[];
 }): string {
   const payload = JSON.stringify({
     w: input.width,
@@ -16,7 +18,7 @@ export function hashConditions(input: {
     u: input.unlimited,
     l: input.unlimited ? null : input.limits,
     m: input.masterVersion,
-    r: input.requiredOreId ? input.requiredOreId : null,
+    r: normalizeRequiredCategories(input.requiredCategories),
   });
   return fnv1a(payload);
 }

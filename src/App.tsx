@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { clampRetentionCap, DEFAULT_BATCH_SIZE, DEFAULT_BOARD_SIZE, DEFAULT_RETENTION_CAP, PAGE_SIZE } from "./constants";
+import { clampRetentionCap, CATEGORIES, DEFAULT_BATCH_SIZE, DEFAULT_BOARD_SIZE, DEFAULT_RETENTION_CAP, normalizeRequiredCategories, PAGE_SIZE } from "./constants";
 import { loadOreMaster } from "./data/loadOres";
 import {
   cloneBoard,
@@ -52,7 +52,7 @@ const idleSnapshot: SessionSnapshot = {
   elapsedMs: 0,
   errorMessage: null,
   interruptReason: null,
-  requiredOreId: null,
+  requiredCategories: [],
   retentionCap: DEFAULT_RETENTION_CAP,
   retentionMode: "stop",
 };
@@ -69,7 +69,7 @@ export function App() {
   const [unlimited, setUnlimited] = useState(true);
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [workerCount, setWorkerCount] = useState(defaultWorkerCount);
-  const [requiredOreId, setRequiredOreId] = useState("");
+  const [requiredCategories, setRequiredCategories] = useState<string[]>([]);
   const [retentionCapText, setRetentionCapText] = useState(String(DEFAULT_RETENTION_CAP));
   const [retentionMode, setRetentionMode] = useState<RetentionMode>("stop");
   const [filter, setFilter] = useState<SolutionFilter>(() => defaultFilter());
@@ -109,7 +109,7 @@ export function App() {
         setUnlimited(saved?.unlimited ?? true);
         setLimits(initialLimits);
         setWorkerCount(saved?.workerCount ?? defaultWorkerCount());
-        setRequiredOreId(saved?.requiredOreId ?? "");
+        setRequiredCategories(normalizeRequiredCategories(saved?.requiredCategories));
         setRetentionCapText(String(saved?.retentionCap ?? DEFAULT_RETENTION_CAP));
         setRetentionMode(saved?.retentionMode === "count" ? "count" : "stop");
         setFilter(saved?.filter ?? defaultFilter());
@@ -152,11 +152,11 @@ export function App() {
       limits,
       workerCount,
       filter,
-      requiredOreId,
+      requiredCategories,
       retentionCap: clampRetentionCap(retentionCapText),
       retentionMode,
     });
-  }, [board, selected, unlimited, limits, workerCount, filter, requiredOreId, retentionCapText, retentionMode, master]);
+  }, [board, selected, unlimited, limits, workerCount, filter, requiredCategories, retentionCapText, retentionMode, master]);
 
   useEffect(() => {
     let cancelled = false;
@@ -214,7 +214,8 @@ export function App() {
     setPrecheckMessage(null);
     const cap = clampRetentionCap(retentionCapText);
     setRetentionCapText(String(cap));
-    const check = precheck(board, selectedOres, unlimited ? null : limits, requiredOreId || null);
+    const categories = normalizeRequiredCategories(requiredCategories);
+    const check = precheck(board, selectedOres, unlimited ? null : limits, categories);
     if (!check.ok) {
       setPrecheckMessage(check.message);
       return;
@@ -238,9 +239,9 @@ export function App() {
             unlimited,
             limits,
             masterVersion: master?.masterVersion ?? "1.0.0",
-            requiredOreId: requiredOreId || null,
+            requiredCategories: categories,
           }),
-          requiredOreId: requiredOreId || null,
+          requiredCategories: categories,
           retentionCap: cap,
           retentionMode,
         },
@@ -275,7 +276,7 @@ export function App() {
         <h1>ほりほりドリル 全埋め配置ソルバー</h1>
         <p>
           対象マスを鉱石で隙間なく埋める配置を、このブラウザ内の Worker
-          だけで探索します。必須鉱石に一致する解だけを数え、解IDは大域上限の範囲で保持します。
+          だけで探索します。必須属性のAND条件に一致する解だけを数え、解IDは大域上限の範囲で保持します。
         </p>
       </header>
       <BoardEditor
@@ -359,22 +360,26 @@ export function App() {
               onChange={(event) => setWorkerCount(Math.max(1, Math.min(16, Number(event.target.value) || 1)))}
             />
           </label>
-          <label>
-            必須鉱石
-            <select
-              value={requiredOreId}
-              disabled={searching}
-              aria-describedby="required-ore-help"
-              onChange={(event) => setRequiredOreId(event.target.value)}
-            >
-              <option value="">指定なし</option>
-              {ores.map((ore) => (
-                <option key={ore.id} value={ore.id}>
-                  {ore.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <fieldset className="search-required" disabled={searching} aria-describedby="required-category-help">
+            <legend>必須属性</legend>
+            {CATEGORIES.map((category) => (
+              <label key={category} className="check-label">
+                <input
+                  type="checkbox"
+                  checked={requiredCategories.includes(category)}
+                  disabled={searching}
+                  onChange={() => {
+                    setRequiredCategories((cur) =>
+                      normalizeRequiredCategories(
+                        cur.includes(category) ? cur.filter((item) => item !== category) : [...cur, category],
+                      ),
+                    );
+                  }}
+                />
+                {category}
+              </label>
+            ))}
+          </fieldset>
           <label>
             保持上限
             <input
@@ -416,8 +421,8 @@ export function App() {
         <p id="worker-help" className="hint">
           端末の hardwareConcurrency を参考にした初期値です。スマートフォンでは少なめにしています。
         </p>
-        <p id="required-ore-help" className="hint">
-          必須鉱石を指定すると、その鉱石を1個以上含む解だけを一致解として数えます。
+        <p id="required-category-help" className="hint">
+          必須属性は複数選択できます。選んだ全属性を各1個以上含む解だけを一致解とします（AND条件）。0個選択は条件なしです。
         </p>
         <p id="retention-help" className="hint">
           保持上限は開始時に1〜50000へ丸めます。既定は5000件・stopです。stopは上限で探索を止め、countはID保持を止めて一致総数を最後まで数えます。

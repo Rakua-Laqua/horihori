@@ -1,4 +1,4 @@
-import { clampRetentionCap, DEFAULT_BATCH_SIZE, DEFAULT_RETENTION_CAP } from "../constants";
+import { clampRetentionCap, DEFAULT_BATCH_SIZE, DEFAULT_RETENTION_CAP, normalizeRequiredCategories } from "../constants";
 import type { RetentionMode, SearchStatus } from "../model/types";
 import { isQuotaError, type SolutionStore } from "../storage/SolutionStore";
 import type { SearchBackend, SearchJob, SessionSnapshot } from "./messages";
@@ -19,7 +19,7 @@ export class SearchSession {
   private startedAt: number | null = null;
   private errorMessage: string | null = null;
   private interruptReason: string | null = null;
-  private requiredOreId: string | null = null;
+  private requiredCategories: string[] = [];
   private retentionCap = DEFAULT_RETENTION_CAP;
   private retentionMode: RetentionMode = "stop";
   private pendingSaves = 0;
@@ -56,7 +56,7 @@ export class SearchSession {
       elapsedMs: this.startedAt ? Date.now() - this.startedAt : 0,
       errorMessage: this.errorMessage,
       interruptReason: this.interruptReason,
-      requiredOreId: this.requiredOreId,
+      requiredCategories: this.requiredCategories.slice(),
       retentionCap: this.retentionCap,
       retentionMode: this.retentionMode,
     };
@@ -84,7 +84,7 @@ export class SearchSession {
       this.startedAt = latest.startedAt;
       this.errorMessage = latest.errorMessage;
       this.interruptReason = latest.interruptReason;
-      this.requiredOreId = latest.requiredOreId;
+      this.requiredCategories = normalizeRequiredCategories(latest.requiredCategories).slice();
       this.retentionCap = latest.retentionCap;
       this.retentionMode = latest.retentionMode;
       if (recovered.some((run) => run.id === latest.id)) {
@@ -122,14 +122,14 @@ export class SearchSession {
       this.finishCalled = false;
       this.capNotified = false;
       this.startedAt = Date.now();
-      this.requiredOreId = job.requiredOreId || null;
+      this.requiredCategories = normalizeRequiredCategories(job.requiredCategories).slice();
       this.retentionCap = clampRetentionCap(job.retentionCap);
       this.retentionMode = job.retentionMode === "count" ? "count" : "stop";
       const run = await this.store.createRun({
         masterVersion: job.masterVersion,
         conditionHash: job.conditionHash,
         workerCount: this.workerCount,
-        requiredOreId: this.requiredOreId,
+        requiredCategories: this.requiredCategories.slice(),
         retentionCap: this.retentionCap,
         retentionMode: this.retentionMode,
       });
@@ -149,7 +149,11 @@ export class SearchSession {
     try {
       this.activeWorkers = this.workerCount;
       this.handle = this.backend.start({
-        job: { ...job, batchSize: job.batchSize || DEFAULT_BATCH_SIZE },
+        job: {
+          ...job,
+          batchSize: job.batchSize || DEFAULT_BATCH_SIZE,
+          requiredCategories: this.requiredCategories.slice(),
+        },
         workerCount: this.workerCount,
         handlers: {
           onBatch: (solutionIds) => this.enqueueSave(solutionIds),
@@ -351,7 +355,7 @@ export class SearchSession {
     this.pendingSaves = 0;
     this.errorMessage = null;
     this.interruptReason = null;
-    this.requiredOreId = null;
+    this.requiredCategories = [];
     this.retentionCap = DEFAULT_RETENTION_CAP;
     this.retentionMode = "stop";
     this.capNotified = false;

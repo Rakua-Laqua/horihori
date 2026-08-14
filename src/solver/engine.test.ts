@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CATEGORIES, normalizeRequiredCategories } from "../constants";
 import { createBoard } from "../model/board";
 import { hashConditions } from "../model/hash";
 import { precheck } from "./feasibility";
@@ -83,15 +84,45 @@ describe("全埋め探索", () => {
     if (!area.ok) expect(area.message).toBe("現在の鉱石条件では全マスを埋められません。");
   });
 
-  it("必須鉱石の未選択と所持数0を事前検出する", () => {
-    const missing = precheck(artBoard(["##", "##"]), [pearl], null, "iron");
-    const zero = precheck(artBoard(["##", "##"]), [pearl], { pearl: 0 }, "pearl");
-    const ok = precheck(artBoard(["##", "##"]), [pearl], null, "pearl");
+  it("必須属性の未選択と所持数0を事前検出する", () => {
+    const missing = precheck(artBoard(["##", "##"]), [pearl], null, ["破壊"]);
+    const zero = precheck(artBoard(["##", "##"]), [pearl], { pearl: 0 }, ["ラッキー"]);
+    const ok = precheck(artBoard(["##", "##"]), [pearl], null, ["ラッキー"]);
+    const empty = precheck(artBoard(["##", "##"]), [pearl], null, []);
     expect(missing.ok).toBe(false);
     expect(zero.ok).toBe(false);
     expect(ok.ok).toBe(true);
-    if (!missing.ok) expect(missing.message).toBe("必須鉱石が使用鉱石に含まれていません。");
-    if (!zero.ok) expect(zero.message).toBe("必須鉱石の所持数が0のため探索できません。");
+    expect(empty.ok).toBe(true);
+    if (!missing.ok) {
+      expect(missing.code).toBe("required-category");
+      expect(missing.message).toBe("必須属性「破壊」を満たす鉱石が使用鉱石に含まれていません。");
+    }
+    if (!zero.ok) {
+      expect(zero.code).toBe("required-category");
+      expect(zero.message).toBe("必須属性「ラッキー」の所持数が0のため探索できません。");
+    }
+  });
+
+  it("複数の必須属性不足は不足属性名を含めて検出する", () => {
+    const missing = precheck(artBoard(["##", "##"]), [pearl], null, ["採掘", "会心"]);
+    const zeroBoth = precheck(
+      artBoard(["##", "##"]),
+      [pearl, iron],
+      { pearl: 0, iron: 0 },
+      ["ラッキー", "破壊"],
+    );
+    expect(missing.ok).toBe(false);
+    expect(zeroBoth.ok).toBe(false);
+    if (!missing.ok) {
+      expect(missing.code).toBe("required-category");
+      expect(missing.message).toContain("採掘");
+      expect(missing.message).toContain("会心");
+    }
+    if (!zeroBoth.ok) {
+      expect(zeroBoth.code).toBe("required-category");
+      expect(zeroBoth.message).toContain("ラッキー");
+      expect(zeroBoth.message).toContain("破壊");
+    }
   });
 
   it("切断形状が複数の空き成分を同時に覆う解を落とさない", async () => {
@@ -118,7 +149,7 @@ describe("全埋め探索", () => {
     expect(stats.status).toBe("cancelled");
   });
 
-  it("必須鉱石を条件ハッシュに含める", () => {
+  it("必須属性を条件ハッシュに順序非依存・重複非依存で含める", () => {
     const base = {
       width: 1,
       height: 1,
@@ -128,22 +159,109 @@ describe("全埋め探索", () => {
       limits: {},
       masterVersion: "1.0.0",
     };
-    expect(hashConditions({ ...base, requiredOreId: "pearl" })).not.toBe(
-      hashConditions({ ...base, requiredOreId: null }),
-    );
+    const mining = hashConditions({ ...base, requiredCategories: ["採掘"] });
+    const miningDup = hashConditions({ ...base, requiredCategories: ["採掘", "採掘"] });
+    const both = hashConditions({ ...base, requiredCategories: ["採掘", "会心"] });
+    const bothRev = hashConditions({ ...base, requiredCategories: ["会心", "採掘"] });
+    const crit = hashConditions({ ...base, requiredCategories: ["会心"] });
+    const empty = hashConditions({ ...base, requiredCategories: [] });
+    const omitted = hashConditions({ ...base });
+    expect(mining).toBe(miningDup);
+    expect(both).toBe(bothRev);
+    expect(mining).not.toBe(both);
+    expect(mining).not.toBe(crit);
+    expect(both).not.toBe(crit);
+    expect(empty).toBe(omitted);
+    expect(mining).not.toBe(empty);
+    const cats = ["会心", "採掘"];
+    hashConditions({ ...base, requiredCategories: cats });
+    expect(cats).toEqual(["会心", "採掘"]);
   });
 
-  it("必須鉱石を含む完成解だけを一致解として返す", async () => {
+  it("必須属性を含む完成解だけを一致解として返す", async () => {
     const board = artBoard(["###", "###"]);
     const ores = [diamond, orichalcum];
     const all = await collectSolutions(board, ores);
-    const diamondOnly = await collectSolutions(board, ores, null, 0, 1, { requiredOreId: "diamond" });
-    const oriOnly = await collectSolutions(board, ores, null, 0, 1, { requiredOreId: "orichalcum" });
+    const diamondOnly = await collectSolutions(board, ores, null, 0, 1, { requiredCategories: ["強化"] });
+    const oriOnly = await collectSolutions(board, ores, null, 0, 1, { requiredCategories: ["ラッキー"] });
     expect(all).toHaveLength(2);
     expect(diamondOnly).toHaveLength(1);
     expect(diamondOnly[0].usage.diamond).toBeGreaterThan(0);
     expect(oriOnly).toHaveLength(1);
     expect(oriOnly[0].usage.orichalcum).toBeGreaterThan(0);
+  });
+
+  it("複数必須属性はANDでありOR実装を検出できる", async () => {
+    const board = artBoard(["###", "###"]);
+    const ores = [
+      testOre("barA", [
+        [0, 0],
+        [1, 0],
+        [2, 0],
+      ], { category: "採掘" }),
+      testOre("barB", [
+        [0, 0],
+        [1, 0],
+        [2, 0],
+      ], { category: "会心" }),
+    ];
+    const all = await collectSolutions(board, ores);
+    const mining = await collectSolutions(board, ores, null, 0, 1, { requiredCategories: ["採掘"] });
+    const both = await collectSolutions(board, ores, null, 0, 1, { requiredCategories: ["採掘", "会心"] });
+    const bothRev = await collectSolutions(board, ores, null, 0, 1, { requiredCategories: ["会心", "採掘"] });
+    const empty = await collectSolutions(board, ores, null, 0, 1, { requiredCategories: [] });
+    expect(all).toHaveLength(4);
+    expect(empty).toHaveLength(4);
+    expect(mining).toHaveLength(3);
+    expect(both).toHaveLength(2);
+    expect(bothRev).toHaveLength(2);
+    for (const solution of both) {
+      expect(solution.categories.includes("採掘")).toBe(true);
+      expect(solution.categories.includes("会心")).toBe(true);
+    }
+  });
+
+  it("必須属性ANDでもshouldRetainがfalseなら解を構築せず一致数だけ増やす", async () => {
+    const ores = [
+      testOre("barA", [
+        [0, 0],
+        [1, 0],
+        [2, 0],
+      ], { category: "採掘" }),
+      testOre("barB", [
+        [0, 0],
+        [1, 0],
+        [2, 0],
+      ], { category: "会心" }),
+    ];
+    const built: string[] = [];
+    const stats = await solvePartition(
+      prepareProblem({ board: artBoard(["###", "###"]), ores, limits: null }),
+      0,
+      1,
+      {
+        batchSize: 1,
+        requiredCategories: ["採掘", "会心"],
+        shouldRetain: () => false,
+        onBatch: (batch) => {
+          built.push(...batch.map((item) => item.id));
+        },
+      },
+    );
+    expect(built).toHaveLength(0);
+    expect(stats.found).toBe(2n);
+  });
+
+  it("normalizeRequiredCategoriesは有効属性だけをCATEGORIES順の新配列にする", () => {
+    const input: unknown[] = ["会心", "採掘", "採掘", "unknown", 1, null];
+    expect(normalizeRequiredCategories(input)).toEqual(["採掘", "会心"]);
+    expect(normalizeRequiredCategories(input)).not.toBe(input);
+    expect(input).toEqual(["会心", "採掘", "採掘", "unknown", 1, null]);
+    expect(normalizeRequiredCategories(undefined)).toEqual([]);
+    expect(normalizeRequiredCategories("採掘")).toEqual([]);
+    expect(normalizeRequiredCategories(["会心", "採掘"])).toEqual(
+      CATEGORIES.filter((category) => category === "採掘" || category === "会心"),
+    );
   });
 
   it("shouldRetainがfalseなら解を構築せず一致数だけ増やす", async () => {

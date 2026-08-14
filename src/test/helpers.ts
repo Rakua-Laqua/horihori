@@ -72,12 +72,12 @@ export async function collectSolutions(
   limits: Record<string, number> | null = null,
   partitionIndex = 0,
   partitionCount = 1,
-  extra?: { requiredOreId?: string | null; shouldRetain?: () => boolean },
+  extra?: { requiredCategories?: string[]; shouldRetain?: () => boolean },
 ): Promise<CompactSolution[]> {
   const solutions: CompactSolution[] = [];
   await solvePartition(prepareProblem({ board, ores, limits }), partitionIndex, partitionCount, {
     batchSize: 20,
-    requiredOreId: extra?.requiredOreId,
+    requiredCategories: extra?.requiredCategories,
     shouldRetain: extra?.shouldRetain,
     onBatch: (batch) => {
       solutions.push(...batch);

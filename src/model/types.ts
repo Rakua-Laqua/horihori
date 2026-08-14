@@ -66,7 +66,7 @@ export interface RunRecord {
   endedAt: number | null;
   errorMessage: string | null;
   interruptReason: string | null;
-  requiredOreId: string | null;
+  requiredCategories: string[];
   retentionCap: number;
   retentionMode: RetentionMode;
 }

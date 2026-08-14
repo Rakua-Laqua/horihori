@@ -1,4 +1,4 @@
-import { clampRetentionCap, DEFAULT_RETENTION_CAP, SCHEMA_VERSION, SOLUTION_DB_NAME, SOLUTION_DB_VERSION } from "../constants";
+import { clampRetentionCap, DEFAULT_RETENTION_CAP, normalizeRequiredCategories, SCHEMA_VERSION, SOLUTION_DB_NAME, SOLUTION_DB_VERSION } from "../constants";
 import type { CompactPlacement, Ore, RetentionMode, RunRecord, SolutionFilter, StoredSolution } from "../model/types";
 import { decodeSolutionId } from "../solver/geometry";
 
@@ -6,7 +6,7 @@ export interface CreateRunInput {
   masterVersion: string;
   conditionHash: string;
   workerCount: number;
-  requiredOreId?: string | null;
+  requiredCategories?: string[];
   retentionCap?: number;
   retentionMode?: RetentionMode;
 }
@@ -109,11 +109,13 @@ export function isQuotaError(error: unknown): boolean {
 }
 
 export function normalizeRunRecord(raw: RunRecord): RunRecord {
+  const rest = { ...(raw as RunRecord & { requiredOreId?: unknown }) };
+  delete rest.requiredOreId;
   return {
-    ...raw,
-    requiredOreId: raw.requiredOreId ?? null,
-    retentionCap: raw.retentionCap == null ? DEFAULT_RETENTION_CAP : clampRetentionCap(raw.retentionCap),
-    retentionMode: raw.retentionMode === "count" ? "count" : "stop",
+    ...rest,
+    requiredCategories: normalizeRequiredCategories(rest.requiredCategories),
+    retentionCap: rest.retentionCap == null ? DEFAULT_RETENTION_CAP : clampRetentionCap(rest.retentionCap),
+    retentionMode: rest.retentionMode === "count" ? "count" : "stop",
   };
 }
 
@@ -241,7 +243,7 @@ export function createSolutionStore(
         endedAt: null,
         errorMessage: null,
         interruptReason: null,
-        requiredOreId: input.requiredOreId || null,
+        requiredCategories: normalizeRequiredCategories(input.requiredCategories),
         retentionCap: clampRetentionCap(input.retentionCap),
         retentionMode: input.retentionMode === "count" ? "count" : "stop",
       };

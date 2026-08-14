@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SCHEMA_VERSION } from "../constants";
+import { SCHEMA_VERSION, SETTINGS_KEY, SOLUTION_DB_VERSION } from "../constants";
 import type { CompactSolution } from "../model/types";
 import { makeSolutionId } from "../solver/geometry";
 import { iron, pearl } from "../test/helpers";
@@ -9,6 +9,7 @@ import {
   seqKey,
   type SolutionStore,
 } from "./SolutionStore";
+import { loadSettings, saveSettings } from "./SettingsStorage";
 
 function dummySolution(index: number): CompactSolution {
   return {
@@ -102,12 +103,15 @@ describe("SolutionStore", () => {
       masterVersion: "1.0.0",
       conditionHash: "id-only",
       workerCount: 1,
-      requiredOreId: "pearl",
+      requiredCategories: ["ラッキー"],
       retentionCap: 12,
       retentionMode: "count",
     });
     expect(run.schemaVersion).toBe(SCHEMA_VERSION);
-    expect(run.requiredOreId).toBe("pearl");
+    expect(SCHEMA_VERSION).toBe(3);
+    expect(SOLUTION_DB_VERSION).toBe(1);
+    expect(run.requiredCategories).toEqual(["ラッキー"]);
+    expect("requiredOreId" in run).toBe(false);
     expect(run.retentionCap).toBe(12);
     expect(run.retentionMode).toBe("count");
     const id = makeSolutionId(dummySolution(0).placements);
@@ -160,9 +164,62 @@ describe("SolutionStore", () => {
     });
     const latest = await store.getLatestRun();
     expect(latest?.id).toBe("old-run");
-    expect(latest?.requiredOreId).toBe(null);
+    expect(latest?.requiredCategories).toEqual([]);
+    expect("requiredOreId" in (latest ?? {})).toBe(false);
     expect(latest?.retentionCap).toBe(5000);
     expect(latest?.retentionMode).toBe("stop");
+  });
+
+  it("旧requiredOreIdや不正なrequiredCategoriesは属性へ変換せず[]にする", async () => {
+    await store.createRun({ masterVersion: "1.0.0", conditionHash: "seed", workerCount: 1 });
+    await store.deleteAll();
+    await putRun(dbName, {
+      id: "schema2-ore",
+      schemaVersion: 2,
+      masterVersion: "1.0.0",
+      conditionHash: "old-ore",
+      status: "completed",
+      foundCount: "1",
+      savedCount: "1",
+      nodeCount: "1",
+      workerCount: 1,
+      startedAt: Date.now(),
+      endedAt: Date.now(),
+      errorMessage: null,
+      interruptReason: null,
+      requiredOreId: "pearl",
+    });
+    const fromOre = await store.getRun("schema2-ore");
+    expect(fromOre?.requiredCategories).toEqual([]);
+    expect("requiredOreId" in (fromOre ?? {})).toBe(false);
+
+    await putRun(dbName, {
+      id: "bad-cats",
+      schemaVersion: 2,
+      masterVersion: "1.0.0",
+      conditionHash: "bad",
+      status: "completed",
+      foundCount: "0",
+      savedCount: "0",
+      nodeCount: "0",
+      workerCount: 1,
+      startedAt: Date.now(),
+      endedAt: Date.now(),
+      errorMessage: null,
+      interruptReason: null,
+      requiredCategories: ["nope", 1, "採掘", "採掘"],
+    });
+    const fromBad = await store.getRun("bad-cats");
+    expect(fromBad?.requiredCategories).toEqual(["採掘"]);
+
+    const created = await store.createRun({
+      masterVersion: "1.0.0",
+      conditionHash: "new",
+      workerCount: 1,
+      requiredCategories: ["会心", "採掘", "採掘", "invalid"],
+    });
+    expect(created.requiredCategories).toEqual(["採掘", "会心"]);
+    expect("requiredOreId" in created).toBe(false);
   });
 
   it("保持上限の不正値を整数clampする", async () => {
@@ -174,6 +231,74 @@ describe("SolutionStore", () => {
     expect(frac.retentionCap).toBe(1);
     expect(zero.retentionCap).toBe(1);
     expect(over.retentionCap).toBe(50000);
+  });
+});
+
+describe("settings互換", () => {
+  const memory = new Map<string, string>();
+  const stub = {
+    getItem(key: string): string | null {
+      return memory.get(key) ?? null;
+    },
+    setItem(key: string, value: string): void {
+      memory.set(key, String(value));
+    },
+    removeItem(key: string): void {
+      memory.delete(key);
+    },
+  };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+
+  beforeEach(() => {
+    memory.clear();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      writable: true,
+      value: stub,
+    });
+  });
+
+  afterEach(() => {
+    memory.clear();
+    if (previousDescriptor) {
+      Object.defineProperty(globalThis, "localStorage", previousDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+
+  it("旧requiredOreIdは属性へ変換せず[]へ移行する", () => {
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        selectedOreIds: ["pearl"],
+        unlimited: true,
+        limits: {},
+        workerCount: 1,
+        requiredOreId: "pearl",
+      }),
+    );
+    const loaded = loadSettings();
+    expect(loaded?.requiredCategories).toEqual([]);
+    expect(loaded && "requiredOreId" in loaded).toBe(false);
+  });
+
+  it("requiredCategoriesは正規化して保存しrequiredOreIdを書かない", () => {
+    saveSettings({
+      board: { width: 1, height: 1, cells: [1] },
+      selectedOreIds: [],
+      unlimited: true,
+      limits: {},
+      workerCount: 1,
+      filter: emptyFilter(),
+      requiredCategories: ["会心", "採掘", "採掘"],
+      retentionCap: 5000,
+      retentionMode: "stop",
+    });
+    const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Record<string, unknown>;
+    expect(parsed.requiredCategories).toEqual(["採掘", "会心"]);
+    expect("requiredOreId" in parsed).toBe(false);
+    expect(loadSettings()?.requiredCategories).toEqual(["採掘", "会心"]);
   });
 });
 

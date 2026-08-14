@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getRootPlacementIndices, prepareProblem, sliceExclusive } from "./engine";
-import { artBoard, collectSolutions, diamond, orichalcum } from "../test/helpers";
+import { artBoard, collectSolutions, diamond, orichalcum, testOre } from "../test/helpers";
 
 describe("Worker分割", () => {
   const board = artBoard(["###", "###"]);
@@ -36,10 +36,10 @@ describe("Worker分割", () => {
     expect(sliceExclusive(roots, 0, 1)).toEqual(roots);
   });
 
-  it("必須鉱石付きでもパーティションは排他的で欠落しない", async () => {
-    const single = await collectSolutions(board, ores, null, 0, 1, { requiredOreId: "diamond" });
+  it("必須属性付きでもパーティションは排他的で欠落しない", async () => {
+    const single = await collectSolutions(board, ores, null, 0, 1, { requiredCategories: ["強化"] });
     const parts = await Promise.all(
-      [0, 1, 2, 3].map((index) => collectSolutions(board, ores, null, index, 4, { requiredOreId: "diamond" })),
+      [0, 1, 2, 3].map((index) => collectSolutions(board, ores, null, index, 4, { requiredCategories: ["強化"] })),
     );
     const seen = new Set<string>();
     for (const part of parts) {
@@ -51,5 +51,37 @@ describe("Worker分割", () => {
     }
     expect(seen).toEqual(new Set(single.map((solution) => solution.id)));
     expect(single.length).toBeGreaterThan(0);
+  });
+
+  it("必須属性AND付きでもパーティションは排他的で欠落しない", async () => {
+    const mixedBoard = artBoard(["###", "###"]);
+    const mixedOres = [
+      testOre("barA", [
+        [0, 0],
+        [1, 0],
+        [2, 0],
+      ], { category: "採掘" }),
+      testOre("barB", [
+        [0, 0],
+        [1, 0],
+        [2, 0],
+      ], { category: "会心" }),
+    ];
+    const extra = { requiredCategories: ["採掘", "会心"] };
+    const single = await collectSolutions(mixedBoard, mixedOres, null, 0, 1, extra);
+    const parts = await Promise.all(
+      [0, 1, 2, 3].map((index) => collectSolutions(mixedBoard, mixedOres, null, index, 4, extra)),
+    );
+    const seen = new Set<string>();
+    for (const part of parts) {
+      for (const solution of part) {
+        expect(seen.has(solution.id)).toBe(false);
+        seen.add(solution.id);
+        expect(solution.categories.includes("採掘")).toBe(true);
+        expect(solution.categories.includes("会心")).toBe(true);
+      }
+    }
+    expect(seen).toEqual(new Set(single.map((solution) => solution.id)));
+    expect(single).toHaveLength(2);
   });
 });
