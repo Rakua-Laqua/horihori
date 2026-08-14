@@ -1,4 +1,4 @@
-import type { CompactSolution, SearchStatus } from "../model/types";
+import type { RetentionMode, SearchStatus } from "../model/types";
 import type { Board, Ore } from "../model/types";
 
 export type WorkerInMessage =
@@ -7,7 +7,8 @@ export type WorkerInMessage =
       payload: WorkerStartPayload;
     }
   | { type: "cancel" }
-  | { type: "ack" };
+  | { type: "ack" }
+  | { type: "count-only" };
 
 export interface WorkerStartPayload {
   board: { width: number; height: number; cells: number[] };
@@ -16,10 +17,11 @@ export interface WorkerStartPayload {
   partitionIndex: number;
   partitionCount: number;
   batchSize: number;
+  requiredOreId: string | null;
 }
 
 export type WorkerOutMessage =
-  | { type: "batch"; solutions: CompactSolution[] }
+  | { type: "batch"; solutionIds: string[]; found: string; nodes: string }
   | { type: "progress"; found: string; nodes: string }
   | { type: "done"; found: string; nodes: string }
   | { type: "cancelled"; found: string; nodes: string }
@@ -32,12 +34,20 @@ export interface SearchJob {
   batchSize: number;
   masterVersion: string;
   conditionHash: string;
+  requiredOreId?: string | null;
+  retentionCap?: number;
+  retentionMode?: RetentionMode;
 }
 
 export interface BackendHandlers {
-  onBatch: (solutions: CompactSolution[]) => Promise<void>;
+  onBatch: (solutionIds: string[]) => Promise<void>;
   onProgress: (payload: { found: bigint; nodes: bigint; workerId: number }) => void;
-  onWorkerDone: (payload: { nodes: bigint; workerId: number; status: "completed" | "cancelled" }) => void;
+  onWorkerDone: (payload: {
+    found: bigint;
+    nodes: bigint;
+    workerId: number;
+    status: "completed" | "cancelled";
+  }) => void;
   onWorkerError: (message: string, workerId: number) => void;
 }
 
@@ -45,6 +55,7 @@ export interface SearchBackend {
   start(args: { job: SearchJob; workerCount: number; handlers: BackendHandlers }): {
     cancel: () => void;
     terminate: () => void;
+    countOnly: () => void;
   };
 }
 
@@ -59,4 +70,7 @@ export interface SessionSnapshot {
   elapsedMs: number;
   errorMessage: string | null;
   interruptReason: string | null;
+  requiredOreId: string | null;
+  retentionCap: number;
+  retentionMode: RetentionMode;
 }

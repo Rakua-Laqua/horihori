@@ -8,6 +8,7 @@ const workerScope = self as unknown as {
 };
 
 let cancelled = false;
+let retaining = true;
 let ackWaiter: (() => void) | null = null;
 
 function post(message: WorkerOutMessage): void {
@@ -29,6 +30,7 @@ function resolveAck(): void {
 
 async function run(payload: WorkerStartPayload): Promise<void> {
   cancelled = false;
+  retaining = true;
   try {
     const problem = prepareProblem({
       board: {
@@ -41,12 +43,20 @@ async function run(payload: WorkerStartPayload): Promise<void> {
     });
     const stats = await solvePartition(problem, payload.partitionIndex, payload.partitionCount, {
       batchSize: payload.batchSize || DEFAULT_BATCH_SIZE,
+      requiredOreId: payload.requiredOreId,
       shouldStop: () => cancelled,
+      shouldRetain: () => retaining,
       onProgress: (found, nodes) => {
         post({ type: "progress", found: found.toString(), nodes: nodes.toString() });
       },
-      onBatch: async (solutions) => {
-        post({ type: "batch", solutions });
+      onBatch: async (solutions, found, nodes) => {
+        if (!retaining) return;
+        post({
+          type: "batch",
+          solutionIds: solutions.map((solution) => solution.id),
+          found: found.toString(),
+          nodes: nodes.toString(),
+        });
         await waitAck();
       },
     });
@@ -64,6 +74,11 @@ async function run(payload: WorkerStartPayload): Promise<void> {
 workerScope.addEventListener("message", (event) => {
   const message = event.data;
   if (message.type === "ack") {
+    resolveAck();
+    return;
+  }
+  if (message.type === "count-only") {
+    retaining = false;
     resolveAck();
     return;
   }

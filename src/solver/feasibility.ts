@@ -1,7 +1,7 @@
 import { countTargets } from "../model/board";
 import type { Board, Ore } from "../model/types";
 
-export type PrecheckCode = "empty-board" | "no-ores" | "area";
+export type PrecheckCode = "empty-board" | "no-ores" | "area" | "required-ore";
 
 export type PrecheckResult =
   | { ok: true }
@@ -53,12 +53,29 @@ export function precheck(
   board: Board,
   ores: Ore[],
   limits: Record<string, number> | null,
+  requiredOreId?: string | null,
 ): PrecheckResult {
   if (countTargets(board) === 0) {
     return { ok: false, code: "empty-board", message: "設計図のマスを選択してください。" };
   }
   if (ores.length === 0) {
     return { ok: false, code: "no-ores", message: "使用する鉱石を1種類以上選択してください。" };
+  }
+  if (requiredOreId) {
+    if (!ores.some((ore) => ore.id === requiredOreId)) {
+      return {
+        ok: false,
+        code: "required-ore",
+        message: "必須鉱石が使用鉱石に含まれていません。",
+      };
+    }
+    if (limits !== null && (limits[requiredOreId] ?? 0) <= 0) {
+      return {
+        ok: false,
+        code: "required-ore",
+        message: "必須鉱石の所持数が0のため探索できません。",
+      };
+    }
   }
   const items = ores.map((ore) => ({
     size: ore.cells.length,

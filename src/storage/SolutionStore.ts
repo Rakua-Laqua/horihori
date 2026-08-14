@@ -1,15 +1,30 @@
-import { SCHEMA_VERSION, SOLUTION_DB_NAME, SOLUTION_DB_VERSION } from "../constants";
-import type { CompactSolution, RunRecord, SolutionFilter, StoredSolution } from "../model/types";
+import { clampRetentionCap, DEFAULT_RETENTION_CAP, SCHEMA_VERSION, SOLUTION_DB_NAME, SOLUTION_DB_VERSION } from "../constants";
+import type { CompactPlacement, Ore, RetentionMode, RunRecord, SolutionFilter, StoredSolution } from "../model/types";
+import { decodeSolutionId } from "../solver/geometry";
 
 export interface CreateRunInput {
   masterVersion: string;
   conditionHash: string;
   workerCount: number;
+  requiredOreId?: string | null;
+  retentionCap?: number;
+  retentionMode?: RetentionMode;
 }
 
 export interface PageResult {
   items: StoredSolution[];
   totalMatched: bigint;
+}
+
+interface StoredSolutionRecord {
+  key: string;
+  runId: string;
+  seq: string;
+  solutionId: string;
+  placements?: CompactPlacement[];
+  usage?: Record<string, number>;
+  pieceCount?: number;
+  categories?: string[];
 }
 
 export interface SolutionStore {
@@ -21,8 +36,8 @@ export interface SolutionStore {
     runId: string,
     patch: Partial<Pick<RunRecord, "status" | "foundCount" | "savedCount" | "nodeCount" | "endedAt" | "errorMessage" | "interruptReason">>,
   ): Promise<RunRecord>;
-  saveBatch(runId: string, solutions: CompactSolution[]): Promise<bigint>;
-  getPage(runId: string, offset: number, limit: number, filter: SolutionFilter): Promise<PageResult>;
+  saveBatch(runId: string, solutionIds: string[]): Promise<bigint>;
+  getPage(runId: string, offset: number, limit: number, filter: SolutionFilter, ores?: Ore[]): Promise<PageResult>;
   deleteAll(): Promise<void>;
   close(): void;
 }
@@ -76,10 +91,78 @@ export function emptyFilter(): SolutionFilter {
   };
 }
 
+export function isEmptyFilter(filter: SolutionFilter): boolean {
+  return (
+    filter.includeOreIds.length === 0 &&
+    filter.excludeOreIds.length === 0 &&
+    !filter.category &&
+    filter.pieceCount === null &&
+    !filter.oreCountId &&
+    filter.oreCountValue === null
+  );
+}
+
 export function isQuotaError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const name = "name" in error ? String(error.name) : "";
   return name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED";
+}
+
+export function normalizeRunRecord(raw: RunRecord): RunRecord {
+  return {
+    ...raw,
+    requiredOreId: raw.requiredOreId ?? null,
+    retentionCap: raw.retentionCap == null ? DEFAULT_RETENTION_CAP : clampRetentionCap(raw.retentionCap),
+    retentionMode: raw.retentionMode === "count" ? "count" : "stop",
+  };
+}
+
+function isLegacyHydrated(record: StoredSolutionRecord): record is StoredSolution {
+  return (
+    Array.isArray(record.placements) &&
+    record.usage != null &&
+    typeof record.pieceCount === "number" &&
+    Array.isArray(record.categories)
+  );
+}
+
+function hydrateSolution(record: StoredSolutionRecord, ores: Ore[]): StoredSolution {
+  if (isLegacyHydrated(record)) {
+    return {
+      key: record.key,
+      runId: record.runId,
+      seq: record.seq,
+      solutionId: record.solutionId,
+      placements: record.placements,
+      usage: record.usage,
+      pieceCount: record.pieceCount,
+      categories: record.categories,
+    };
+  }
+  try {
+    const decoded = decodeSolutionId(record.solutionId, ores);
+    return {
+      key: record.key,
+      runId: record.runId,
+      seq: record.seq,
+      solutionId: record.solutionId,
+      placements: decoded.placements,
+      usage: decoded.usage,
+      pieceCount: decoded.pieceCount,
+      categories: decoded.categories,
+    };
+  } catch {
+    return {
+      key: record.key,
+      runId: record.runId,
+      seq: record.seq,
+      solutionId: record.solutionId,
+      placements: record.placements ?? [],
+      usage: record.usage ?? {},
+      pieceCount: record.pieceCount ?? 0,
+      categories: record.categories ?? [],
+    };
+  }
 }
 
 export function createSolutionStore(
@@ -126,7 +209,7 @@ export function createSolutionStore(
       const db = await open();
       const tx = db.transaction("runs", "readwrite");
       const done = transactionDone(tx);
-      const runs = (await requestToPromise(tx.objectStore("runs").getAll())) as RunRecord[];
+      const runs = ((await requestToPromise(tx.objectStore("runs").getAll())) as RunRecord[]).map(normalizeRunRecord);
       const recovered: RunRecord[] = [];
       const now = Date.now();
       for (const run of runs) {
@@ -158,6 +241,9 @@ export function createSolutionStore(
         endedAt: null,
         errorMessage: null,
         interruptReason: null,
+        requiredOreId: input.requiredOreId || null,
+        retentionCap: clampRetentionCap(input.retentionCap),
+        retentionMode: input.retentionMode === "count" ? "count" : "stop",
       };
       const tx = db.transaction("runs", "readwrite");
       const done = transactionDone(tx);
@@ -172,14 +258,14 @@ export function createSolutionStore(
       const done = transactionDone(tx);
       const run = (await requestToPromise(tx.objectStore("runs").get(runId))) as RunRecord | undefined;
       await done;
-      return run ?? null;
+      return run ? normalizeRunRecord(run) : null;
     },
 
     async getLatestRun() {
       const db = await open();
       const tx = db.transaction("runs", "readonly");
       const done = transactionDone(tx);
-      const runs = (await requestToPromise(tx.objectStore("runs").getAll())) as RunRecord[];
+      const runs = ((await requestToPromise(tx.objectStore("runs").getAll())) as RunRecord[]).map(normalizeRunRecord);
       await done;
       if (runs.length === 0) return null;
       return runs.reduce((latest, run) => (run.startedAt > latest.startedAt ? run : latest));
@@ -193,14 +279,14 @@ export function createSolutionStore(
       if (!current) {
         throw new Error("探索レコードが見つかりません");
       }
-      const next = { ...current, ...patch };
+      const next = normalizeRunRecord({ ...current, ...patch });
       tx.objectStore("runs").put(next);
       await done;
       return next;
     },
 
-    async saveBatch(runId, solutions) {
-      if (solutions.length === 0) {
+    async saveBatch(runId, solutionIds) {
+      if (solutionIds.length === 0) {
         const run = await store.getRun(runId);
         return BigInt(run?.savedCount ?? "0");
       }
@@ -213,36 +299,36 @@ export function createSolutionStore(
       if (!run) {
         throw new Error("探索レコードが見つかりません");
       }
-      let seq = BigInt(run.savedCount);
-      for (const solution of solutions) {
-        const record: StoredSolution = {
+      const normalized = normalizeRunRecord(run);
+      let seq = BigInt(normalized.savedCount);
+      for (const solutionId of solutionIds) {
+        const record: StoredSolutionRecord = {
           key: `${runId}:${seqKey(seq)}`,
           runId,
           seq: seqKey(seq),
-          solutionId: solution.id,
-          placements: solution.placements,
-          usage: solution.usage,
-          pieceCount: solution.pieceCount,
-          categories: solution.categories,
+          solutionId,
         };
         solutionStore.put(record);
         seq += 1n;
       }
-      run.savedCount = seq.toString();
-      runStore.put(run);
+      normalized.savedCount = seq.toString();
+      runStore.put(normalized);
       await done;
       return seq;
     },
 
-    async getPage(runId, offset, limit, filter) {
+    async getPage(runId, offset, limit, filter, ores = []) {
       const db = await open();
-      const tx = db.transaction("solutions", "readonly");
+      const tx = db.transaction(["runs", "solutions"], "readonly");
       const done = transactionDone(tx);
+      const run = (await requestToPromise(tx.objectStore("runs").get(runId))) as RunRecord | undefined;
       const index = tx.objectStore("solutions").index("byRunSeq");
       const range = IDBKeyRange.bound([runId, seqKey(0n)], [runId, "\uffff"]);
       const items: StoredSolution[] = [];
       let matched = 0n;
       let skipped = 0;
+      const empty = isEmptyFilter(filter);
+      const savedCount = BigInt(run ? normalizeRunRecord(run).savedCount : "0");
       await new Promise<void>((resolve, reject) => {
         const request = index.openCursor(range);
         request.onerror = () => reject(request.error ?? new Error("cursor failed"));
@@ -257,12 +343,27 @@ export function createSolutionStore(
             resolve();
             return;
           }
-          const value = cursor.value as StoredSolution;
-          if (matchesFilter(value, filter)) {
+          const value = cursor.value as StoredSolutionRecord;
+          if (empty) {
+            if (skipped < offset) {
+              skipped += 1;
+              cursor.continue();
+              return;
+            }
+            if (items.length < limit) {
+              items.push(hydrateSolution(value, ores));
+              cursor.continue();
+              return;
+            }
+            resolve();
+            return;
+          }
+          const hydrated = hydrateSolution(value, ores);
+          if (matchesFilter(hydrated, filter)) {
             if (skipped < offset) {
               skipped += 1;
             } else if (items.length < limit) {
-              items.push(value);
+              items.push(hydrated);
             }
             matched += 1n;
           }
@@ -270,7 +371,7 @@ export function createSolutionStore(
         };
       });
       await done;
-      return { items, totalMatched: matched };
+      return { items, totalMatched: empty ? savedCount : matched };
     },
 
     async deleteAll() {

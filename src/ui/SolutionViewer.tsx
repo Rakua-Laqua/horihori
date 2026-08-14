@@ -61,6 +61,9 @@ export function SolutionViewer({
       <h2 id="result-heading">探索結果</h2>
       <fieldset className="filters">
         <legend>絞り込み</legend>
+        <p className="hint">
+          後段の絞り込みは保持した解IDだけが対象です。探索時の必須鉱石条件とは別です。
+        </p>
         <label>
           含む鉱石
           <select

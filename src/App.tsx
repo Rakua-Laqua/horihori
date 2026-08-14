@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_BATCH_SIZE, DEFAULT_BOARD_SIZE, PAGE_SIZE } from "./constants";
+import { clampRetentionCap, DEFAULT_BATCH_SIZE, DEFAULT_BOARD_SIZE, DEFAULT_RETENTION_CAP, PAGE_SIZE } from "./constants";
 import { loadOreMaster } from "./data/loadOres";
 import {
   cloneBoard,
@@ -13,7 +13,7 @@ import {
   toggleCell,
 } from "./model/board";
 import { hashConditions } from "./model/hash";
-import type { Board, OreMaster, SolutionFilter, StoredSolution } from "./model/types";
+import type { Board, OreMaster, RetentionMode, SolutionFilter, StoredSolution } from "./model/types";
 import { precheck } from "./solver/feasibility";
 import {
   defaultFilter,
@@ -52,6 +52,9 @@ const idleSnapshot: SessionSnapshot = {
   elapsedMs: 0,
   errorMessage: null,
   interruptReason: null,
+  requiredOreId: null,
+  retentionCap: DEFAULT_RETENTION_CAP,
+  retentionMode: "stop",
 };
 
 export function App() {
@@ -66,6 +69,9 @@ export function App() {
   const [unlimited, setUnlimited] = useState(true);
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [workerCount, setWorkerCount] = useState(defaultWorkerCount);
+  const [requiredOreId, setRequiredOreId] = useState("");
+  const [retentionCapText, setRetentionCapText] = useState(String(DEFAULT_RETENTION_CAP));
+  const [retentionMode, setRetentionMode] = useState<RetentionMode>("stop");
   const [filter, setFilter] = useState<SolutionFilter>(() => defaultFilter());
   const [snapshot, setSnapshot] = useState<SessionSnapshot>(idleSnapshot);
   const [now, setNow] = useState(Date.now());
@@ -103,6 +109,9 @@ export function App() {
         setUnlimited(saved?.unlimited ?? true);
         setLimits(initialLimits);
         setWorkerCount(saved?.workerCount ?? defaultWorkerCount());
+        setRequiredOreId(saved?.requiredOreId ?? "");
+        setRetentionCapText(String(saved?.retentionCap ?? DEFAULT_RETENTION_CAP));
+        setRetentionMode(saved?.retentionMode === "count" ? "count" : "stop");
         setFilter(saved?.filter ?? defaultFilter());
       })
       .catch((error: unknown) => {
@@ -143,19 +152,24 @@ export function App() {
       limits,
       workerCount,
       filter,
+      requiredOreId,
+      retentionCap: clampRetentionCap(retentionCapText),
+      retentionMode,
     });
-  }, [board, selected, unlimited, limits, workerCount, filter, master]);
+  }, [board, selected, unlimited, limits, workerCount, filter, requiredOreId, retentionCapText, retentionMode, master]);
 
   useEffect(() => {
     let cancelled = false;
     const runId = snapshot.runId;
-    if (!runId) {
-      setPageItems([]);
-      setTotalMatched(0n);
+    if (!runId || snapshot.status === "running" || !master) {
+      if (!runId) {
+        setPageItems([]);
+        setTotalMatched(0n);
+      }
       return;
     }
     const offset = page * PAGE_SIZE;
-    void storeRef.current.getPage(runId, offset, PAGE_SIZE, filter).then((result) => {
+    void storeRef.current.getPage(runId, offset, PAGE_SIZE, filter, master.ores).then((result) => {
       if (cancelled) return;
       setPageItems(result.items);
       setTotalMatched(result.totalMatched);
@@ -163,11 +177,11 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [snapshot.runId, snapshot.savedCount, snapshot.status, page, filter]);
+  }, [snapshot.runId, snapshot.status, page, filter, master]);
 
   useEffect(() => {
     void refreshEstimate();
-  }, [snapshot.savedCount, snapshot.status]);
+  }, [snapshot.status]);
 
   const liveSnapshot = useMemo(() => {
     if (snapshot.status !== "running" || !snapshot.startedAt) return snapshot;
@@ -198,12 +212,16 @@ export function App() {
 
   const startSearch = async (): Promise<void> => {
     setPrecheckMessage(null);
-    const check = precheck(board, selectedOres, unlimited ? null : limits);
+    const cap = clampRetentionCap(retentionCapText);
+    setRetentionCapText(String(cap));
+    const check = precheck(board, selectedOres, unlimited ? null : limits, requiredOreId || null);
     if (!check.ok) {
       setPrecheckMessage(check.message);
       return;
     }
     setPage(0);
+    setPageItems([]);
+    setTotalMatched(0n);
     try {
       await sessionRef.current?.start(
         {
@@ -220,7 +238,11 @@ export function App() {
             unlimited,
             limits,
             masterVersion: master?.masterVersion ?? "1.0.0",
+            requiredOreId: requiredOreId || null,
           }),
+          requiredOreId: requiredOreId || null,
+          retentionCap: cap,
+          retentionMode,
         },
         workerCount,
       );
@@ -252,8 +274,8 @@ export function App() {
       <header className="hero">
         <h1>ほりほりドリル 全埋め配置ソルバー</h1>
         <p>
-          対象マスを鉱石で隙間なく埋める全配置を、このブラウザ内の Worker
-          だけで探索します。件数上限はなく、結果は IndexedDB へバッチ保存します。
+          対象マスを鉱石で隙間なく埋める配置を、このブラウザ内の Worker
+          だけで探索します。必須鉱石に一致する解だけを数え、解IDは大域上限の範囲で保持します。
         </p>
       </header>
       <BoardEditor
@@ -324,20 +346,81 @@ export function App() {
       />
       <section className="panel" aria-labelledby="run-heading">
         <h2 id="run-heading">探索実行</h2>
-        <label>
-          Worker数
-          <input
-            type="number"
-            min={1}
-            max={16}
-            value={workerCount}
-            disabled={searching}
-            aria-describedby="worker-help"
-            onChange={(event) => setWorkerCount(Math.max(1, Math.min(16, Number(event.target.value) || 1)))}
-          />
-        </label>
+        <div className="search-controls">
+          <label>
+            Worker数
+            <input
+              type="number"
+              min={1}
+              max={16}
+              value={workerCount}
+              disabled={searching}
+              aria-describedby="worker-help"
+              onChange={(event) => setWorkerCount(Math.max(1, Math.min(16, Number(event.target.value) || 1)))}
+            />
+          </label>
+          <label>
+            必須鉱石
+            <select
+              value={requiredOreId}
+              disabled={searching}
+              aria-describedby="required-ore-help"
+              onChange={(event) => setRequiredOreId(event.target.value)}
+            >
+              <option value="">指定なし</option>
+              {ores.map((ore) => (
+                <option key={ore.id} value={ore.id}>
+                  {ore.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            保持上限
+            <input
+              type="number"
+              min={1}
+              max={50000}
+              value={retentionCapText}
+              disabled={searching}
+              aria-describedby="retention-help"
+              onChange={(event) => setRetentionCapText(event.target.value)}
+            />
+          </label>
+          <fieldset className="search-mode" disabled={searching}>
+            <legend>上限到達時</legend>
+            <label className="check-label">
+              <input
+                type="radio"
+                name="retention-mode"
+                value="stop"
+                checked={retentionMode === "stop"}
+                disabled={searching}
+                onChange={() => setRetentionMode("stop")}
+              />
+              停止（stop）
+            </label>
+            <label className="check-label">
+              <input
+                type="radio"
+                name="retention-mode"
+                value="count"
+                checked={retentionMode === "count"}
+                disabled={searching}
+                onChange={() => setRetentionMode("count")}
+              />
+              総数だけ数える（count）
+            </label>
+          </fieldset>
+        </div>
         <p id="worker-help" className="hint">
           端末の hardwareConcurrency を参考にした初期値です。スマートフォンでは少なめにしています。
+        </p>
+        <p id="required-ore-help" className="hint">
+          必須鉱石を指定すると、その鉱石を1個以上含む解だけを一致解として数えます。
+        </p>
+        <p id="retention-help" className="hint">
+          保持上限は開始時に1〜50000へ丸めます。既定は5000件・stopです。stopは上限で探索を止め、countはID保持を止めて一致総数を最後まで数えます。
         </p>
         <div className="button-row">
           <button type="button" className="primary" onClick={() => void startSearch()} disabled={searching}>
@@ -359,7 +442,7 @@ export function App() {
         page={page}
         totalMatched={totalMatched}
         filter={filter}
-        disabled={false}
+        disabled={searching}
         onPageChange={setPage}
         onFilterChange={(next) => {
           setFilter(next);

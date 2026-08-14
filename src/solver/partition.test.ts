@@ -35,4 +35,21 @@ describe("Worker分割", () => {
     expect(new Set(merged).size).toBe(roots.length);
     expect(sliceExclusive(roots, 0, 1)).toEqual(roots);
   });
+
+  it("必須鉱石付きでもパーティションは排他的で欠落しない", async () => {
+    const single = await collectSolutions(board, ores, null, 0, 1, { requiredOreId: "diamond" });
+    const parts = await Promise.all(
+      [0, 1, 2, 3].map((index) => collectSolutions(board, ores, null, index, 4, { requiredOreId: "diamond" })),
+    );
+    const seen = new Set<string>();
+    for (const part of parts) {
+      for (const solution of part) {
+        expect(seen.has(solution.id)).toBe(false);
+        seen.add(solution.id);
+        expect(solution.usage.diamond).toBeGreaterThan(0);
+      }
+    }
+    expect(seen).toEqual(new Set(single.map((solution) => solution.id)));
+    expect(single.length).toBeGreaterThan(0);
+  });
 });

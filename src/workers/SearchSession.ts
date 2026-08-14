@@ -1,5 +1,5 @@
-import { DEFAULT_BATCH_SIZE } from "../constants";
-import type { CompactSolution, SearchStatus } from "../model/types";
+import { clampRetentionCap, DEFAULT_BATCH_SIZE, DEFAULT_RETENTION_CAP } from "../constants";
+import type { RetentionMode, SearchStatus } from "../model/types";
 import { isQuotaError, type SolutionStore } from "../storage/SolutionStore";
 import type { SearchBackend, SearchJob, SessionSnapshot } from "./messages";
 
@@ -13,16 +13,21 @@ export class SearchSession {
   private foundCount = 0n;
   private savedCount = 0n;
   private nodeCount = 0n;
+  private workerFound = new Map<number, bigint>();
   private workerNodes = new Map<number, bigint>();
   private workerCount = 0;
   private startedAt: number | null = null;
   private errorMessage: string | null = null;
   private interruptReason: string | null = null;
+  private requiredOreId: string | null = null;
+  private retentionCap = DEFAULT_RETENTION_CAP;
+  private retentionMode: RetentionMode = "stop";
   private pendingSaves = 0;
   private activeWorkers = 0;
   private finishCalled = false;
   private terminal: SearchStatus | null = null;
-  private handle: { cancel: () => void; terminate: () => void } | null = null;
+  private capNotified = false;
+  private handle: { cancel: () => void; terminate: () => void; countOnly: () => void } | null = null;
   private saveChain: Promise<void> = Promise.resolve();
   private listeners = new Set<SessionListener>();
 
@@ -51,6 +56,9 @@ export class SearchSession {
       elapsedMs: this.startedAt ? Date.now() - this.startedAt : 0,
       errorMessage: this.errorMessage,
       interruptReason: this.interruptReason,
+      requiredOreId: this.requiredOreId,
+      retentionCap: this.retentionCap,
+      retentionMode: this.retentionMode,
     };
   }
 
@@ -76,6 +84,9 @@ export class SearchSession {
       this.startedAt = latest.startedAt;
       this.errorMessage = latest.errorMessage;
       this.interruptReason = latest.interruptReason;
+      this.requiredOreId = latest.requiredOreId;
+      this.retentionCap = latest.retentionCap;
+      this.retentionMode = latest.retentionMode;
       if (recovered.some((run) => run.id === latest.id)) {
         this.status = "failed";
         this.interruptReason = "interrupted";
@@ -109,11 +120,18 @@ export class SearchSession {
       this.activeWorkers = 0;
       this.terminal = null;
       this.finishCalled = false;
+      this.capNotified = false;
       this.startedAt = Date.now();
+      this.requiredOreId = job.requiredOreId || null;
+      this.retentionCap = clampRetentionCap(job.retentionCap);
+      this.retentionMode = job.retentionMode === "count" ? "count" : "stop";
       const run = await this.store.createRun({
         masterVersion: job.masterVersion,
         conditionHash: job.conditionHash,
         workerCount: this.workerCount,
+        requiredOreId: this.requiredOreId,
+        retentionCap: this.retentionCap,
+        retentionMode: this.retentionMode,
       });
       this.runId = run.id;
     } catch (error) {
@@ -134,13 +152,15 @@ export class SearchSession {
         job: { ...job, batchSize: job.batchSize || DEFAULT_BATCH_SIZE },
         workerCount: this.workerCount,
         handlers: {
-          onBatch: (solutions) => this.enqueueSave(solutions),
-          onProgress: ({ nodes, workerId }) => {
+          onBatch: (solutionIds) => this.enqueueSave(solutionIds),
+          onProgress: ({ found, nodes, workerId }) => {
+            this.applyFound(workerId, found);
             this.workerNodes.set(workerId, nodes);
             this.nodeCount = this.sumNodes();
             this.emit();
           },
-          onWorkerDone: ({ nodes, workerId }) => {
+          onWorkerDone: ({ found, nodes, workerId }) => {
+            this.applyFound(workerId, found);
             this.workerNodes.set(workerId, nodes);
             this.nodeCount = this.sumNodes();
             this.activeWorkers = Math.max(0, this.activeWorkers - 1);
@@ -193,11 +213,17 @@ export class SearchSession {
     this.interruptReason = reason;
   }
 
-  private enqueueSave(solutions: CompactSolution[]): Promise<void> {
-    this.foundCount += BigInt(solutions.length);
+  private applyFound(workerId: number, found: bigint): void {
+    this.workerFound.set(workerId, found);
+    let total = 0n;
+    for (const value of this.workerFound.values()) total += value;
+    this.foundCount = total < this.savedCount ? this.savedCount : total;
+  }
+
+  private enqueueSave(solutionIds: string[]): Promise<void> {
     this.pendingSaves += 1;
     this.emit();
-    const task = this.saveChain.then(() => this.saveBatch(solutions));
+    const task = this.saveChain.then(() => this.saveBatch(solutionIds));
     this.saveChain = task.then(
       () => undefined,
       () => undefined,
@@ -205,20 +231,43 @@ export class SearchSession {
     return task;
   }
 
-  private async saveBatch(solutions: CompactSolution[]): Promise<void> {
+  private notifyCapReached(): void {
+    if (this.capNotified) return;
+    this.capNotified = true;
+    if (this.retentionMode === "count") {
+      this.handle?.countOnly();
+      return;
+    }
+    if (!this.terminal) {
+      this.terminal = "cancelled";
+      this.interruptReason = "retention-cap";
+    }
+    this.handle?.cancel();
+  }
+
+  private async saveBatch(solutionIds: string[]): Promise<void> {
     if (!this.runId || this.terminal === "failed") {
       this.pendingSaves -= 1;
       await this.maybeFinish();
       throw new Error("save skipped");
     }
     try {
-      const saved = await this.store.saveBatch(this.runId, solutions);
+      const cap = BigInt(this.retentionCap);
+      const room = cap > this.savedCount ? Number(cap - this.savedCount) : 0;
+      const ids = room <= 0 ? [] : solutionIds.slice(0, room);
+      if (ids.length === 0) {
+        this.notifyCapReached();
+        return;
+      }
+      const saved = await this.store.saveBatch(this.runId, ids);
       this.savedCount = saved;
+      if (this.foundCount < this.savedCount) this.foundCount = this.savedCount;
       await this.store.updateRun(this.runId, {
         foundCount: this.foundCount.toString(),
         savedCount: this.savedCount.toString(),
         nodeCount: this.nodeCount.toString(),
       });
+      if (this.savedCount >= cap) this.notifyCapReached();
     } catch (error) {
       if (isQuotaError(error)) {
         this.fail(
@@ -297,10 +346,15 @@ export class SearchSession {
     this.foundCount = 0n;
     this.savedCount = 0n;
     this.nodeCount = 0n;
+    this.workerFound = new Map();
     this.workerNodes = new Map();
     this.pendingSaves = 0;
     this.errorMessage = null;
     this.interruptReason = null;
+    this.requiredOreId = null;
+    this.retentionCap = DEFAULT_RETENTION_CAP;
+    this.retentionMode = "stop";
+    this.capNotified = false;
   }
 
   private emit(): void {

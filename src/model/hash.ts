@@ -6,6 +6,7 @@ export function hashConditions(input: {
   unlimited: boolean;
   limits: Record<string, number>;
   masterVersion: string;
+  requiredOreId?: string | null;
 }): string {
   const payload = JSON.stringify({
     w: input.width,
@@ -15,6 +16,7 @@ export function hashConditions(input: {
     u: input.unlimited,
     l: input.unlimited ? null : input.limits,
     m: input.masterVersion,
+    r: input.requiredOreId ? input.requiredOreId : null,
   });
   return fnv1a(payload);
 }

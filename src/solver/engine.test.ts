@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createBoard } from "../model/board";
+import { hashConditions } from "../model/hash";
 import { precheck } from "./feasibility";
 import { amber, artBoard, collectSolutions, diamond, iron, orichalcum, pearl, sapphire, testOre } from "../test/helpers";
 import { prepareProblem, solvePartition } from "./engine";
@@ -82,6 +83,17 @@ describe("全埋め探索", () => {
     if (!area.ok) expect(area.message).toBe("現在の鉱石条件では全マスを埋められません。");
   });
 
+  it("必須鉱石の未選択と所持数0を事前検出する", () => {
+    const missing = precheck(artBoard(["##", "##"]), [pearl], null, "iron");
+    const zero = precheck(artBoard(["##", "##"]), [pearl], { pearl: 0 }, "pearl");
+    const ok = precheck(artBoard(["##", "##"]), [pearl], null, "pearl");
+    expect(missing.ok).toBe(false);
+    expect(zero.ok).toBe(false);
+    expect(ok.ok).toBe(true);
+    if (!missing.ok) expect(missing.message).toBe("必須鉱石が使用鉱石に含まれていません。");
+    if (!zero.ok) expect(zero.message).toBe("必須鉱石の所持数が0のため探索できません。");
+  });
+
   it("切断形状が複数の空き成分を同時に覆う解を落とさない", async () => {
     const solutions = await collectSolutions(artBoard(["#..", ".##"]), [sapphire]);
     expect(solutions).toHaveLength(1);
@@ -104,5 +116,53 @@ describe("全埋め探索", () => {
       },
     );
     expect(stats.status).toBe("cancelled");
+  });
+
+  it("必須鉱石を条件ハッシュに含める", () => {
+    const base = {
+      width: 1,
+      height: 1,
+      cells: [1],
+      selectedOreIds: ["pearl"],
+      unlimited: true,
+      limits: {},
+      masterVersion: "1.0.0",
+    };
+    expect(hashConditions({ ...base, requiredOreId: "pearl" })).not.toBe(
+      hashConditions({ ...base, requiredOreId: null }),
+    );
+  });
+
+  it("必須鉱石を含む完成解だけを一致解として返す", async () => {
+    const board = artBoard(["###", "###"]);
+    const ores = [diamond, orichalcum];
+    const all = await collectSolutions(board, ores);
+    const diamondOnly = await collectSolutions(board, ores, null, 0, 1, { requiredOreId: "diamond" });
+    const oriOnly = await collectSolutions(board, ores, null, 0, 1, { requiredOreId: "orichalcum" });
+    expect(all).toHaveLength(2);
+    expect(diamondOnly).toHaveLength(1);
+    expect(diamondOnly[0].usage.diamond).toBeGreaterThan(0);
+    expect(oriOnly).toHaveLength(1);
+    expect(oriOnly[0].usage.orichalcum).toBeGreaterThan(0);
+  });
+
+  it("shouldRetainがfalseなら解を構築せず一致数だけ増やす", async () => {
+    let retain = true;
+    const built: string[] = [];
+    const stats = await solvePartition(
+      prepareProblem({ board: artBoard(["###", "###"]), ores: [diamond, orichalcum], limits: null }),
+      0,
+      1,
+      {
+        batchSize: 1,
+        shouldRetain: () => retain,
+        onBatch: (batch) => {
+          built.push(...batch.map((item) => item.id));
+          retain = false;
+        },
+      },
+    );
+    expect(built).toHaveLength(1);
+    expect(stats.found).toBe(2n);
   });
 });

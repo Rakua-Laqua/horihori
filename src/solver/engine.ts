@@ -36,11 +36,13 @@ export interface PreparedProblem {
 
 export interface SolveOptions {
   batchSize: number;
-  onBatch: (solutions: CompactSolution[]) => void | Promise<void>;
+  onBatch: (solutions: CompactSolution[], found: bigint, nodes: bigint) => void | Promise<void>;
   shouldStop?: () => boolean;
   onProgress?: (found: bigint, nodes: bigint) => void;
   yieldEvery?: number;
   yieldFn?: () => void | Promise<void>;
+  requiredOreId?: string | null;
+  shouldRetain?: () => boolean;
 }
 
 export interface SolveStats {
@@ -344,12 +346,38 @@ export async function solvePartition(
   const stack: number[] = [];
   let emptyCount = problem.targetCount;
   let nodeSinceProgress = 0;
+  const requiredOreId = options.requiredOreId || null;
+  const requiredOreIndex = requiredOreId ? problem.oreIds.indexOf(requiredOreId) : -2;
+
+  const retaining = (): boolean => options.shouldRetain?.() ?? true;
+
+  const stackHasRequired = (): boolean => {
+    if (!requiredOreId) return true;
+    if (requiredOreIndex < 0) return false;
+    for (let i = 0; i < stack.length; i++) {
+      if (problem.placements[stack[i]].oreIndex === requiredOreIndex) return true;
+    }
+    return false;
+  };
 
   const flush = async (force = false): Promise<void> => {
+    if (!retaining()) {
+      buffer.length = 0;
+      return;
+    }
     if (buffer.length === 0) return;
     if (!force && buffer.length < options.batchSize) return;
     const batch = buffer.splice(0, buffer.length);
-    await options.onBatch(batch);
+    options.onProgress?.(found, nodes);
+    await options.onBatch(batch, found, nodes);
+  };
+
+  const accept = async (): Promise<void> => {
+    if (!stackHasRequired()) return;
+    found += 1n;
+    if (!retaining()) return;
+    buffer.push(buildSolution(problem, stack));
+    await flush(false);
   };
 
   const place = (placementIndex: number): void => {
@@ -390,9 +418,7 @@ export async function solvePartition(
       }
     }
     if (emptyCount === 0) {
-      found += 1n;
-      buffer.push(buildSolution(problem, stack));
-      await flush(false);
+      await accept();
       return;
     }
     if (areaImpossible(problem, remaining, emptyCount)) return;
@@ -400,9 +426,7 @@ export async function solvePartition(
     const mrv = branchList ?? findMrvList(problem, occupied, remaining);
     if (mrv === "dead") return;
     if (mrv === "solved") {
-      found += 1n;
-      buffer.push(buildSolution(problem, stack));
-      await flush(false);
+      await accept();
       return;
     }
     for (let i = 0; i < mrv.length; i++) {

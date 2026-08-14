@@ -1,6 +1,6 @@
-import { BOARD_SNAPSHOT_KEY, SETTINGS_KEY } from "../constants";
+import { BOARD_SNAPSHOT_KEY, DEFAULT_RETENTION_CAP, SETTINGS_KEY } from "../constants";
 import { deserializeBoard, serializeBoard } from "../model/board";
-import type { Board, SolutionFilter } from "../model/types";
+import type { Board, RetentionMode, SolutionFilter } from "../model/types";
 import { emptyFilter } from "./SolutionStore";
 
 export interface PersistedSettings {
@@ -10,13 +10,27 @@ export interface PersistedSettings {
   limits: Record<string, number>;
   workerCount: number;
   filter: SolutionFilter;
+  requiredOreId: string;
+  retentionCap: number;
+  retentionMode: RetentionMode;
 }
 
 export function loadSettings(): PersistedSettings | null {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return null;
-    return JSON.parse(raw) as PersistedSettings;
+    const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
+    return {
+      board: parsed.board as PersistedSettings["board"],
+      selectedOreIds: parsed.selectedOreIds ?? [],
+      unlimited: parsed.unlimited ?? true,
+      limits: parsed.limits ?? {},
+      workerCount: parsed.workerCount ?? 1,
+      filter: parsed.filter ?? emptyFilter(),
+      requiredOreId: typeof parsed.requiredOreId === "string" ? parsed.requiredOreId : "",
+      retentionCap: parsed.retentionCap == null ? DEFAULT_RETENTION_CAP : parsed.retentionCap,
+      retentionMode: parsed.retentionMode === "count" ? "count" : "stop",
+    };
   } catch {
     return null;
   }

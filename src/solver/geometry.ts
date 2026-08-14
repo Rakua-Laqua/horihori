@@ -1,4 +1,4 @@
-import type { CompactPlacement, Ore } from "../model/types";
+import type { CompactPlacement, CompactSolution, Ore } from "../model/types";
 
 export interface ShapeVariant {
   mirrored: boolean;
@@ -53,4 +53,68 @@ export function makeSolutionId(placements: CompactPlacement[]): string {
   });
   parts.sort();
   return parts.map((part) => `${part};`).join("");
+}
+
+export interface ParsedPlacement {
+  oreId: string;
+  cells: Array<[number, number]>;
+}
+
+export function parseSolutionId(id: string): ParsedPlacement[] {
+  if (!id.endsWith(";")) {
+    throw new Error("invalid solution id");
+  }
+  const parts = id.slice(0, -1).split(";");
+  if (parts.length === 0 || parts.some((part) => part.length === 0)) {
+    throw new Error("invalid solution id");
+  }
+  return parts.map((part) => {
+    const colon = part.indexOf(":");
+    if (colon <= 0) throw new Error("invalid solution id");
+    const oreId = part.slice(0, colon);
+    const cellsPart = part.slice(colon + 1);
+    if (!cellsPart) throw new Error("invalid solution id");
+    const cells = cellsPart.split("|").map((pair) => {
+      const segs = pair.split(",");
+      if (segs.length !== 2) throw new Error("invalid solution id");
+      const x = Number(segs[0]);
+      const y = Number(segs[1]);
+      if (!Number.isInteger(x) || !Number.isInteger(y)) throw new Error("invalid solution id");
+      return [x, y] as [number, number];
+    });
+    return { oreId, cells };
+  });
+}
+
+function inferMirrored(ore: Ore, absoluteCells: Array<[number, number]>): boolean {
+  const key = cellsKey(normalizeCells(absoluteCells));
+  for (const variant of generateVariants(ore)) {
+    if (cellsKey(variant.cells) === key) return variant.mirrored;
+  }
+  return false;
+}
+
+export function decodeSolutionId(id: string, ores: Ore[]): CompactSolution {
+  const parsed = parseSolutionId(id);
+  const oreById = new Map(ores.map((ore) => [ore.id, ore]));
+  const placements: CompactPlacement[] = [];
+  const usage: Record<string, number> = {};
+  const categorySet = new Set<string>();
+  for (const part of parsed) {
+    const ore = oreById.get(part.oreId);
+    placements.push({
+      oreId: part.oreId,
+      mirrored: ore ? inferMirrored(ore, part.cells) : false,
+      cells: part.cells.map(([x, y]) => [x, y] as [number, number]),
+    });
+    usage[part.oreId] = (usage[part.oreId] ?? 0) + 1;
+    if (ore) categorySet.add(ore.category);
+  }
+  return {
+    id,
+    placements,
+    usage,
+    pieceCount: placements.length,
+    categories: [...categorySet],
+  };
 }

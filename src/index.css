@@ -67,6 +67,7 @@ body {
 .button-row,
 .editor-fields,
 .filters,
+.search-controls,
 .stats {
   display: flex;
   flex-wrap: wrap;
@@ -271,15 +272,29 @@ label {
   font-weight: 700;
 }
 
+.search-controls label,
 .filters label,
 .editor-fields label {
   min-width: 10rem;
+}
+
+.search-mode {
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 0.4rem 0.6rem;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
 }
 
 .filters input,
 .filters select,
 .editor-fields input,
 .editor-fields select,
+.search-controls input,
+.search-controls select,
 textarea {
   width: 100%;
   min-height: 2.2rem;
