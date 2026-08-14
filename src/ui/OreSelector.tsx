@@ -27,9 +27,21 @@ export function OreSelector({
   onUnlimited,
   onLimitChange,
 }: OreSelectorProps) {
+  const selectedCount = ores.filter((ore) => selected[ore.id]).length;
+  const limitLabel = unlimited ? "所持数制限なし" : "所持数制限あり";
+
   return (
     <section className="panel" aria-labelledby="ore-heading">
-      <h2 id="ore-heading">使用鉱石</h2>
+      <details className="ore-selector">
+        <summary className="ore-selector__summary">
+          <span id="ore-heading" className="ore-selector__title" role="heading" aria-level={2}>
+            使用鉱石
+          </span>
+          <span className="ore-selector__status">
+            選択中 {selectedCount} / {ores.length}種類
+          </span>
+          <span className="ore-selector__limit">{limitLabel}</span>
+        </summary>
       <div className="button-row">
         <button type="button" onClick={() => onSelectAll(true)} disabled={disabled}>
           すべて選択
@@ -97,6 +109,7 @@ export function OreSelector({
           </fieldset>
         );
       })}
+      </details>
     </section>
   );
 }

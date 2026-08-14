@@ -163,6 +163,65 @@ label {
   padding: 0;
 }
 
+.ore-selector {
+  min-width: 0;
+}
+
+.ore-selector__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0.4rem 0.7rem;
+  border-radius: 8px;
+  background: #f3ece0;
+  cursor: pointer;
+  list-style: none;
+}
+
+.ore-selector__summary::-webkit-details-marker {
+  display: none;
+}
+
+.ore-selector__summary::marker {
+  content: none;
+}
+
+.ore-selector__summary::before {
+  content: "";
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-right: 2px solid var(--ink);
+  border-bottom: 2px solid var(--ink);
+  transform: rotate(-45deg);
+  flex: 0 0 auto;
+}
+
+.ore-selector[open] > .ore-selector__summary::before {
+  transform: rotate(45deg);
+}
+
+.ore-selector[open] > .ore-selector__summary {
+  margin-bottom: 0.5rem;
+}
+
+.ore-selector__title {
+  font-size: 1.5em;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.ore-selector__status,
+.ore-selector__limit {
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .linkish {
   background: transparent;
   border: 0;
@@ -280,6 +339,16 @@ textarea {
   .ore-item,
   .legend__item {
     grid-template-columns: 1fr;
+  }
+
+  .ore-selector__summary {
+    padding: 0.35rem 0.5rem;
+    align-items: flex-start;
+  }
+
+  .ore-selector__status,
+  .ore-selector__limit {
+    flex: 1 1 100%;
   }
 
   .board__cell {
