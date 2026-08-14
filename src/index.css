@@ -1,0 +1,288 @@
+:root {
+  color-scheme: light;
+  --bg: #f4efe6;
+  --panel: #fffdf8;
+  --ink: #1f2430;
+  --muted: #5c6573;
+  --line: #cbbfaa;
+  --accent: #2f6f4e;
+  --accent-ink: #fff;
+  --target: #2f6f4e;
+  --warn: #8a3b12;
+  font-family: "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  line-height: 1.5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.app {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+.hero p,
+.hint {
+  color: var(--muted);
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 1rem;
+  margin: 1rem 0;
+}
+
+.board {
+  display: grid;
+  gap: 4px;
+  margin: 0.75rem 0;
+}
+
+.board__cell,
+.result-cell {
+  min-width: 2rem;
+  min-height: 2.4rem;
+  border: 1px solid var(--line);
+  background: #f7f1e6;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.board__cell--target,
+.ore-preview__fill {
+  background: #d7efe0;
+  color: var(--target);
+}
+
+.button-row,
+.editor-fields,
+.filters,
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+}
+
+button,
+select,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  min-height: 2.4rem;
+  padding: 0.35rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 3px solid #1d4e89;
+  outline-offset: 2px;
+}
+
+label,
+.check-label {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+label {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.check-label {
+  flex-direction: row;
+}
+
+.ore-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.ore-item,
+.legend__item {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) auto auto;
+  gap: 0.5rem;
+  align-items: center;
+  border: 1px dashed var(--line);
+  padding: 0.4rem 0.6rem;
+  border-radius: 8px;
+}
+
+.ore-preview {
+  display: grid;
+  gap: 1px;
+  font-size: 0.65rem;
+  line-height: 0.7rem;
+}
+
+.ore-preview__empty {
+  color: #b7b1a6;
+}
+
+.ore-group {
+  border: 0;
+  margin: 0.75rem 0 0;
+  padding: 0;
+}
+
+.linkish {
+  background: transparent;
+  border: 0;
+  text-decoration: underline;
+  min-height: auto;
+  padding: 0;
+}
+
+.stats div {
+  background: #f3ece0;
+  border-radius: 8px;
+  padding: 0.4rem 0.7rem;
+}
+
+.stats dt {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.stats dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+
+.badge--running {
+  background: #fff4d6;
+}
+
+.badge--completed {
+  background: #d7efe0;
+}
+
+.badge--cancelled,
+.badge--failed,
+.badge--idle {
+  background: #f3ece0;
+}
+
+.status-line {
+  font-weight: 700;
+}
+
+.filters label,
+.editor-fields label {
+  min-width: 10rem;
+}
+
+.filters input,
+.filters select,
+.editor-fields input,
+.editor-fields select,
+textarea {
+  width: 100%;
+  min-height: 2.2rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.25rem 0.5rem;
+  background: #fff;
+}
+
+textarea {
+  min-height: 12rem;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.solution {
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.mono {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.solution__layout {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.result-cell {
+  display: grid;
+  place-items: center;
+}
+
+.result-cell--empty {
+  color: #b7b1a6;
+}
+
+.result-cell--0 { background: #d7efe0; }
+.result-cell--1 { background: #d6e4f5; }
+.result-cell--2 { background: #f7e2c3; }
+.result-cell--3 { background: #ead7f3; }
+.result-cell--4 { background: #f7d6d6; }
+.result-cell--5 { background: #e2f0c9; }
+.result-cell--6 { background: #d8f3f0; }
+.result-cell--7 { background: #f3e8c8; }
+
+.usage-list {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+@media (max-width: 700px) {
+  .ore-item,
+  .legend__item {
+    grid-template-columns: 1fr;
+  }
+
+  .board__cell {
+    min-width: 2.2rem;
+  }
+}

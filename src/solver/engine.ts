@@ -1,0 +1,426 @@
+import { TARGET } from "../model/board";
+import type { Board, CompactPlacement, CompactSolution, Ore } from "../model/types";
+import { canSumTo } from "./feasibility";
+import { generateVariants, makeSolutionId } from "./geometry";
+
+export interface SolveInput {
+  board: Board;
+  ores: Ore[];
+  limits: Record<string, number> | null;
+}
+
+export interface PreparedPlacement {
+  oreIndex: number;
+  mirrored: boolean;
+  mask: Uint32Array;
+  cells: Uint16Array;
+  boardCells: Array<[number, number]>;
+}
+
+export interface PreparedProblem {
+  width: number;
+  height: number;
+  targetCount: number;
+  targetX: Int16Array;
+  targetY: Int16Array;
+  neighbors: number[][];
+  placements: PreparedPlacement[];
+  cellPlacements: number[][];
+  oreIds: string[];
+  oreSizes: Uint16Array;
+  oreCategories: string[];
+  initialRemaining: Int32Array;
+  wordCount: number;
+  allShapesConnected: boolean;
+}
+
+export interface SolveOptions {
+  batchSize: number;
+  onBatch: (solutions: CompactSolution[]) => void | Promise<void>;
+  shouldStop?: () => boolean;
+  onProgress?: (found: bigint, nodes: bigint) => void;
+  yieldEvery?: number;
+  yieldFn?: () => void | Promise<void>;
+}
+
+export interface SolveStats {
+  status: "completed" | "cancelled";
+  found: bigint;
+  nodes: bigint;
+}
+
+function intersects(occupied: Uint32Array, mask: Uint32Array, wordCount: number): boolean {
+  for (let w = 0; w < wordCount; w++) {
+    if ((occupied[w] & mask[w]) !== 0) return true;
+  }
+  return false;
+}
+
+function xorMask(occupied: Uint32Array, mask: Uint32Array, wordCount: number): void {
+  for (let w = 0; w < wordCount; w++) {
+    occupied[w] ^= mask[w];
+  }
+}
+
+function isOccupied(occupied: Uint32Array, index: number): boolean {
+  return (occupied[index >>> 5] & (1 << (index & 31))) !== 0;
+}
+
+function canPlace(
+  placement: PreparedPlacement,
+  occupied: Uint32Array,
+  remaining: Int32Array,
+  wordCount: number,
+): boolean {
+  if (remaining[placement.oreIndex] === 0) return false;
+  return !intersects(occupied, placement.mask, wordCount);
+}
+
+function isFourConnected(cells: Array<[number, number]>): boolean {
+  if (cells.length <= 1) return true;
+  const set = new Set(cells.map(([x, y]) => `${x},${y}`));
+  const visited = new Set<string>();
+  const stack: Array<[number, number]> = [cells[0]];
+  visited.add(`${cells[0][0]},${cells[0][1]}`);
+  while (stack.length > 0) {
+    const [x, y] = stack.pop()!;
+    const dirs: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (const [dx, dy] of dirs) {
+      const key = `${x + dx},${y + dy}`;
+      if (!set.has(key) || visited.has(key)) continue;
+      visited.add(key);
+      stack.push([x + dx, y + dy]);
+    }
+  }
+  return visited.size === cells.length;
+}
+
+function yieldMacrotask(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+export function prepareProblem(input: SolveInput): PreparedProblem {
+  const { board, ores } = input;
+  const targetIndexByBoard = new Int16Array(board.width * board.height).fill(-1);
+  const targetX: number[] = [];
+  const targetY: number[] = [];
+  for (let y = 0; y < board.height; y++) {
+    for (let x = 0; x < board.width; x++) {
+      if (board.cells[y * board.width + x] === TARGET) {
+        targetIndexByBoard[y * board.width + x] = targetX.length;
+        targetX.push(x);
+        targetY.push(y);
+      }
+    }
+  }
+  const targetCount = targetX.length;
+  const wordCount = Math.max(1, (targetCount + 31) >> 5);
+  const neighbors: number[][] = Array.from({ length: targetCount }, () => []);
+  for (let i = 0; i < targetCount; i++) {
+    const x = targetX[i];
+    const y = targetY[i];
+    const dirs: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (const [dx, dy] of dirs) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= board.width || ny >= board.height) continue;
+      const ni = targetIndexByBoard[ny * board.width + nx];
+      if (ni >= 0) neighbors[i].push(ni);
+    }
+  }
+
+  const placements: PreparedPlacement[] = [];
+  const cellPlacements: number[][] = Array.from({ length: targetCount }, () => []);
+  const initialRemaining = new Int32Array(ores.length);
+  let allShapesConnected = true;
+  for (let oreIndex = 0; oreIndex < ores.length; oreIndex++) {
+    const ore = ores[oreIndex];
+    if (allShapesConnected && !isFourConnected(ore.cells)) allShapesConnected = false;
+    initialRemaining[oreIndex] = input.limits === null ? -1 : (input.limits[ore.id] ?? 0);
+    for (const variant of generateVariants(ore)) {
+      let maxX = 0;
+      let maxY = 0;
+      for (const [cx, cy] of variant.cells) {
+        if (cx > maxX) maxX = cx;
+        if (cy > maxY) maxY = cy;
+      }
+      for (let originY = 0; originY <= board.height - 1 - maxY; originY++) {
+        for (let originX = 0; originX <= board.width - 1 - maxX; originX++) {
+          const covered: number[] = [];
+          const boardCells: Array<[number, number]> = [];
+          let valid = true;
+          for (const [dx, dy] of variant.cells) {
+            const x = originX + dx;
+            const y = originY + dy;
+            const ti = targetIndexByBoard[y * board.width + x];
+            if (ti < 0) {
+              valid = false;
+              break;
+            }
+            covered.push(ti);
+            boardCells.push([x, y]);
+          }
+          if (!valid) continue;
+          const mask = new Uint32Array(wordCount);
+          for (const index of covered) {
+            mask[index >>> 5] |= 1 << (index & 31);
+          }
+          const placementIndex = placements.length;
+          placements.push({
+            oreIndex,
+            mirrored: variant.mirrored,
+            mask,
+            cells: Uint16Array.from(covered),
+            boardCells,
+          });
+          for (const index of covered) {
+            cellPlacements[index].push(placementIndex);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    width: board.width,
+    height: board.height,
+    targetCount,
+    targetX: Int16Array.from(targetX),
+    targetY: Int16Array.from(targetY),
+    neighbors,
+    placements,
+    cellPlacements,
+    oreIds: ores.map((ore) => ore.id),
+    oreSizes: Uint16Array.from(ores.map((ore) => ore.cells.length)),
+    oreCategories: ores.map((ore) => ore.category),
+    initialRemaining,
+    wordCount,
+    allShapesConnected,
+  };
+}
+
+function remainingItems(problem: PreparedProblem, remaining: Int32Array): Array<{ size: number; count: number }> {
+  const items: Array<{ size: number; count: number }> = [];
+  for (let i = 0; i < remaining.length; i++) {
+    items.push({ size: problem.oreSizes[i], count: remaining[i] });
+  }
+  return items;
+}
+
+function areaImpossible(problem: PreparedProblem, remaining: Int32Array, emptyCount: number): boolean {
+  if (emptyCount === 0) return false;
+  return !canSumTo(emptyCount, remainingItems(problem, remaining));
+}
+
+function hasUnfillableRegion(
+  problem: PreparedProblem,
+  occupied: Uint32Array,
+  remaining: Int32Array,
+): boolean {
+  if (!problem.allShapesConnected) return false;
+  const visited = new Uint8Array(problem.targetCount);
+  const items = remainingItems(problem, remaining);
+  for (let start = 0; start < problem.targetCount; start++) {
+    if (visited[start] === 1 || isOccupied(occupied, start)) continue;
+    let size = 0;
+    const stack = [start];
+    visited[start] = 1;
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      size += 1;
+      const adj = problem.neighbors[cur];
+      for (let i = 0; i < adj.length; i++) {
+        const n = adj[i];
+        if (visited[n] === 1 || isOccupied(occupied, n)) continue;
+        visited[n] = 1;
+        stack.push(n);
+      }
+    }
+    if (!canSumTo(size, items)) return true;
+  }
+  return false;
+}
+
+function findMrvList(
+  problem: PreparedProblem,
+  occupied: Uint32Array,
+  remaining: Int32Array,
+): number[] | "solved" | "dead" {
+  let empty = 0;
+  let bestCount = Number.POSITIVE_INFINITY;
+  let bestCell = -1;
+  for (let cell = 0; cell < problem.targetCount; cell++) {
+    if (isOccupied(occupied, cell)) continue;
+    empty += 1;
+    const candidates = problem.cellPlacements[cell];
+    let count = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      if (canPlace(problem.placements[candidates[i]], occupied, remaining, problem.wordCount)) {
+        count += 1;
+      }
+    }
+    if (count === 0) return "dead";
+    if (count < bestCount || (count === bestCount && cell < bestCell)) {
+      bestCount = count;
+      bestCell = cell;
+    }
+  }
+  if (empty === 0) return "solved";
+  const list: number[] = [];
+  const candidates = problem.cellPlacements[bestCell];
+  for (let i = 0; i < candidates.length; i++) {
+    const index = candidates[i];
+    if (canPlace(problem.placements[index], occupied, remaining, problem.wordCount)) {
+      list.push(index);
+    }
+  }
+  return list;
+}
+
+export function getRootPlacementIndices(problem: PreparedProblem): number[] {
+  if (problem.targetCount === 0) return [];
+  const occupied = new Uint32Array(problem.wordCount);
+  const remaining = problem.initialRemaining.slice();
+  const result = findMrvList(problem, occupied, remaining);
+  if (result === "solved" || result === "dead") return [];
+  return result;
+}
+
+export function sliceExclusive(items: number[], index: number, count: number): number[] {
+  if (count <= 0 || index < 0 || index >= count) return [];
+  const start = Math.floor((index * items.length) / count);
+  const end = Math.floor(((index + 1) * items.length) / count);
+  return items.slice(start, end);
+}
+
+function buildSolution(problem: PreparedProblem, stack: number[]): CompactSolution {
+  const placements: CompactPlacement[] = [];
+  const usage: Record<string, number> = {};
+  const categorySet = new Set<string>();
+  for (const placementIndex of stack) {
+    const placement = problem.placements[placementIndex];
+    const oreId = problem.oreIds[placement.oreIndex];
+    usage[oreId] = (usage[oreId] ?? 0) + 1;
+    categorySet.add(problem.oreCategories[placement.oreIndex]);
+    placements.push({
+      oreId,
+      mirrored: placement.mirrored,
+      cells: placement.boardCells.map(([x, y]) => [x, y]),
+    });
+  }
+  return {
+    id: makeSolutionId(placements),
+    placements,
+    usage,
+    pieceCount: placements.length,
+    categories: [...categorySet],
+  };
+}
+
+export async function solvePartition(
+  problem: PreparedProblem,
+  partitionIndex: number,
+  partitionCount: number,
+  options: SolveOptions,
+): Promise<SolveStats> {
+  let found = 0n;
+  let nodes = 0n;
+  let cancelled = false;
+  const buffer: CompactSolution[] = [];
+  const occupied = new Uint32Array(problem.wordCount);
+  const remaining = problem.initialRemaining.slice();
+  const stack: number[] = [];
+  let emptyCount = problem.targetCount;
+  let nodeSinceProgress = 0;
+
+  const flush = async (force = false): Promise<void> => {
+    if (buffer.length === 0) return;
+    if (!force && buffer.length < options.batchSize) return;
+    const batch = buffer.splice(0, buffer.length);
+    await options.onBatch(batch);
+  };
+
+  const place = (placementIndex: number): void => {
+    const placement = problem.placements[placementIndex];
+    xorMask(occupied, placement.mask, problem.wordCount);
+    if (remaining[placement.oreIndex] > 0) remaining[placement.oreIndex] -= 1;
+    emptyCount -= placement.cells.length;
+    stack.push(placementIndex);
+  };
+
+  const unplace = (placementIndex: number): void => {
+    const placement = problem.placements[placementIndex];
+    stack.pop();
+    emptyCount += placement.cells.length;
+    if (problem.initialRemaining[placement.oreIndex] >= 0) remaining[placement.oreIndex] += 1;
+    xorMask(occupied, placement.mask, problem.wordCount);
+  };
+
+  const yieldEvery = options.yieldEvery ?? 2048;
+  const yieldFn = options.yieldFn ?? yieldMacrotask;
+
+  const search = async (branchList: number[] | null): Promise<void> => {
+    nodes += 1n;
+    nodeSinceProgress += 1;
+    if (options.shouldStop?.()) {
+      cancelled = true;
+      return;
+    }
+    if (nodeSinceProgress >= 256) {
+      nodeSinceProgress = 0;
+      options.onProgress?.(found, nodes);
+    }
+    if (yieldEvery > 0 && nodes % BigInt(yieldEvery) === 0n) {
+      await yieldFn();
+      if (options.shouldStop?.()) {
+        cancelled = true;
+        return;
+      }
+    }
+    if (emptyCount === 0) {
+      found += 1n;
+      buffer.push(buildSolution(problem, stack));
+      await flush(false);
+      return;
+    }
+    if (areaImpossible(problem, remaining, emptyCount)) return;
+    if (hasUnfillableRegion(problem, occupied, remaining)) return;
+    const mrv = branchList ?? findMrvList(problem, occupied, remaining);
+    if (mrv === "dead") return;
+    if (mrv === "solved") {
+      found += 1n;
+      buffer.push(buildSolution(problem, stack));
+      await flush(false);
+      return;
+    }
+    for (let i = 0; i < mrv.length; i++) {
+      if (cancelled) return;
+      const placementIndex = mrv[i];
+      place(placementIndex);
+      await search(null);
+      unplace(placementIndex);
+    }
+  };
+
+  if (problem.targetCount === 0) {
+    return { status: "completed", found: 0n, nodes: 0n };
+  }
+
+  const roots = sliceExclusive(getRootPlacementIndices(problem), partitionIndex, partitionCount);
+  await search(roots);
+  await flush(true);
+  options.onProgress?.(found, nodes);
+  return { status: cancelled ? "cancelled" : "completed", found, nodes };
+}
