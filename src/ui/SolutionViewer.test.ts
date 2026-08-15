@@ -114,11 +114,11 @@ describe("保持IDと探索状況の文言", () => {
     expect(html).toContain('class="category-usage__label">破壊 1 ピース');
     expect(html).toContain('class="category-usage__ore">pearl × 1');
     expect(html).toContain('class="category-usage__ore">iron × 1');
-    expect(html).toContain(
-      "result-cell--lucky result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">ラ",
+    expect(html).toMatch(
+      /result-cell--lucky result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left"[^>]*>ラ/,
     );
-    expect(html).toContain(
-      "result-cell--destroy result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">破",
+    expect(html).toMatch(
+      /result-cell--destroy result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left"[^>]*>破/,
     );
     expect(html).toContain("legend__item");
     expect(html).toContain("legend__mark result-cell--lucky");
@@ -194,17 +194,17 @@ describe("保持IDと探索状況の文言", () => {
     }
     expect(section.includes("探検")).toBe(false);
     expect(html.includes("使用した鉱石の個数")).toBe(false);
-    expect(html).toContain(
-      "result-cell--crit result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">会",
+    expect(html).toMatch(
+      /result-cell--crit result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left"[^>]*>会/,
     );
-    expect(html).toContain(
-      "result-cell--mining result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">採",
+    expect(html).toMatch(
+      /result-cell--mining result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left"[^>]*>採/,
     );
-    expect(html).toContain(
-      "result-cell--destroy result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">破",
+    expect(html).toMatch(
+      /result-cell--destroy result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left"[^>]*>破/,
     );
-    expect(html).toContain(
-      "result-cell--speed result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">ス",
+    expect(html).toMatch(
+      /result-cell--speed result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left"[^>]*>ス/,
     );
   });
 
@@ -242,7 +242,7 @@ describe("保持IDと探索状況の文言", () => {
         onFilterChange: () => undefined,
       }),
     );
-    const cells = [...html.matchAll(/class="(result-cell [^"]*)">([^<]*)</g)].map((match) => ({
+    const cells = [...html.matchAll(/class="(result-cell [^"]*)"[^>]*>([^<]*)</g)].map((match) => ({
       className: match[1],
       letter: match[2],
     }));
@@ -264,6 +264,65 @@ describe("保持IDと探索状況の文言", () => {
         expect(cell.className.includes(edge)).toBe(expected[i].includes(edge));
       }
     }
+  });
+
+  it("同じスピード属性の異なる鉱石は接しても鉱石別枠色になり凡例と一致する", () => {
+    const bolt = testOre("bolt", [[0, 0]], { name: "ボルト", category: "スピード" });
+    const dash = testOre("dash", [[0, 0]], { name: "ダッシュ", category: "スピード" });
+    const html = renderToStaticMarkup(
+      createElement(SolutionViewer, {
+        ores: [bolt, dash],
+        boardWidth: 4,
+        boardHeight: 1,
+        items: [
+          {
+            key: "r:3",
+            runId: "r",
+            seq: "3",
+            solutionId: "bolt:0,0;dash:1,0;bolt:2,0;",
+            placements: [
+              { oreId: "bolt", mirrored: false, cells: [[0, 0]] },
+              { oreId: "dash", mirrored: false, cells: [[1, 0]] },
+              { oreId: "bolt", mirrored: false, cells: [[2, 0]] },
+            ],
+            usage: { bolt: 2, dash: 1 },
+            pieceCount: 3,
+            categories: ["スピード"],
+            categoryCounts: { スピード: 3 },
+          },
+        ],
+        page: 0,
+        totalMatched: 1n,
+        filter: emptyFilter(),
+        onPageChange: () => undefined,
+        onFilterChange: () => undefined,
+      }),
+    );
+    const outlineOf = (style: string | undefined) => style?.match(/--piece-outline:([^;"]+)/)?.[1].trim() ?? "";
+    const cells = [...html.matchAll(/class="(result-cell [^"]*)"(?: style="([^"]*)")?>([^<]*)</g)].map((match) => ({
+      className: match[1],
+      outline: outlineOf(match[2]),
+      letter: match[3],
+    }));
+    expect(cells).toHaveLength(4);
+    const [left, mid, right, empty] = cells;
+    for (const cell of [left, mid, right]) {
+      expect(cell.letter).toBe("ス");
+      expect(cell.className.includes("result-cell--speed")).toBe(true);
+      expect(cell.className.includes("result-cell--piece")).toBe(true);
+    }
+    expect(left.className.includes("piece-edge--right")).toBe(true);
+    expect(mid.className.includes("piece-edge--left")).toBe(true);
+    expect(mid.className.includes("piece-edge--right")).toBe(true);
+    expect(right.className.includes("piece-edge--left")).toBe(true);
+    expect(left.outline).not.toBe(mid.outline);
+    expect(left.outline).toBe(right.outline);
+    expect(empty.className.includes("result-cell--empty")).toBe(true);
+    expect(empty.outline).toBe("");
+    const marks = [...html.matchAll(/<span[^>]*class="legend__mark [^"]*"[^>]*>/g)].map((match) =>
+      outlineOf(match[0]),
+    );
+    expect(marks).toEqual([left.outline, mid.outline, right.outline]);
   });
 
   it("優先順位なしでも旧鉱石フィルターUIは出さない", () => {

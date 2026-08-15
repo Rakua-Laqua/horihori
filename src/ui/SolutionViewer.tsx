@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { PAGE_SIZE, CATEGORIES, toggleCategoryPriority, type Category } from "../constants";
 import type { Ore, SolutionFilter, StoredSolution } from "../model/types";
 
@@ -73,6 +74,24 @@ function pieceEdgeClass(
   if (y + 1 === height || placementAt[(y + 1) * width + x] !== id) parts.push("piece-edge--bottom");
   if (x === 0 || placementAt[y * width + x - 1] !== id) parts.push("piece-edge--left");
   return parts.join(" ");
+}
+
+function hashHue(oreId: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < oreId.length; i++) {
+    hash ^= oreId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % 360;
+}
+
+function oreOutlineColor(oreId: string, knownIndex: number | undefined): string {
+  const hue = knownIndex != null ? (knownIndex * 137.508) % 360 : hashHue(oreId);
+  return `hsl(${hue} 90% 89%)`;
+}
+
+function outlineStyle(oreId: string, oreIndexById: Map<string, number>): CSSProperties {
+  return { ["--piece-outline"]: oreOutlineColor(oreId, oreIndexById.get(oreId)) } as CSSProperties;
 }
 
 type OreRow = { oreId: string; name: string; count: number; order: number };
@@ -213,8 +232,10 @@ function SolutionBoard({
   categoryPriorities: string[];
 }) {
   const oreById = new Map(ores.map((ore) => [ore.id, ore]));
+  const oreIndexById = new Map(ores.map((ore, i) => [ore.id, i]));
   const labels = new Array<string>(width * height).fill("");
   const cats = new Array<string | undefined>(width * height);
+  const oreAt = new Array<string>(width * height).fill("");
   const placementAt = new Array<number>(width * height).fill(-1);
   for (const [index, placement] of solution.placements.entries()) {
     const category = oreById.get(placement.oreId)?.category;
@@ -223,6 +244,7 @@ function SolutionBoard({
       const i = y * width + x;
       labels[i] = letter;
       cats[i] = category;
+      oreAt[i] = placement.oreId;
       placementAt[i] = index;
     }
   }
@@ -249,6 +271,7 @@ function SolutionBoard({
                     ? `result-cell ${resultCategoryClass(cats[i])} ${pieceEdgeClass(x, y, width, height, placementAt)}`
                     : "result-cell result-cell--empty"
                 }
+                style={filled ? outlineStyle(oreAt[i], oreIndexById) : undefined}
               >
                 {labels[i] || "·"}
               </span>
@@ -280,7 +303,11 @@ function SolutionBoard({
           const name = ore?.name ?? placement.oreId;
           return (
             <div key={`${placement.oreId}-${index}`} className="legend__item">
-              <span className={`legend__mark ${resultCategoryClass(ore?.category)}`} aria-hidden="true">
+              <span
+                className={`legend__mark ${resultCategoryClass(ore?.category)}`}
+                style={outlineStyle(placement.oreId, oreIndexById)}
+                aria-hidden="true"
+              >
                 {categoryLetter(ore?.category)}
               </span>
               <span>{name}</span>
