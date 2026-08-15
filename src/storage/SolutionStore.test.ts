@@ -162,7 +162,8 @@ describe("SolutionStore", () => {
     const id = makeSolutionId(dummySolution(0).placements);
     await store.saveBatch(run.id, [id]);
     const raw = await readAllSolutions(dbName);
-    expect(Object.keys(raw[0]).sort()).toEqual(["key", "runId", "seq", "solutionId"]);
+    expect(Object.keys(raw[0]).sort()).toEqual(["key", "runId", "seq", "solutionIds"]);
+    expect(raw[0].solutionIds).toEqual([id]);
     const page = await store.getPage(run.id, 0, 1, emptyFilter(), [pearl]);
     expect(page.items[0].usage.pearl).toBe(1);
     expect(page.items[0].placements[0].oreId).toBe("pearl");
@@ -290,6 +291,86 @@ describe("SolutionStore", () => {
     const sorted = [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const byKey = [...values].sort((a, b) => (seqKey(a) < seqKey(b) ? -1 : seqKey(a) > seqKey(b) ? 1 : 0));
     expect(byKey).toEqual(sorted);
+  });
+
+  it("非空バッチは1物理レコードへチャンク保存しsavedCountは解ID数", async () => {
+    const run = await store.createRun({ masterVersion: "1.0.0", conditionHash: "chunk", workerCount: 1 });
+    const ids = [0, 1, 2, 3, 4].map((index) => dummySolution(index).id);
+    await store.saveBatch(run.id, ids);
+    const raw = await readAllSolutions(dbName);
+    expect(raw).toHaveLength(1);
+    expect(raw[0].solutionIds).toEqual(ids);
+    expect(raw[0].seq).toBe(seqKey(0n));
+    expect((await store.getRun(run.id))?.savedCount).toBe("5");
+    const page = await store.getPage(run.id, 0, 5, emptyFilter(), [pearl]);
+    expect(page.totalMatched).toBe(5n);
+    expect(page.items.map((item) => item.solutionId)).toEqual(ids);
+    expect(page.items.map((item) => item.seq)).toEqual([0n, 1n, 2n, 3n, 4n].map((value) => seqKey(value)));
+    expect(page.items[2].key).toBe(`${run.id}:${seqKey(2n)}`);
+  });
+
+  it("複数チャンク境界をまたいで自然順ページングする", async () => {
+    const run = await store.createRun({ masterVersion: "1.0.0", conditionHash: "pages", workerCount: 1 });
+    const first = [0, 1, 2].map((index) => dummySolution(index).id);
+    const second = [3, 4, 5].map((index) => dummySolution(index).id);
+    await store.saveBatch(run.id, first);
+    await store.saveBatch(run.id, second);
+    expect(await readAllSolutions(dbName)).toHaveLength(2);
+    const page = await store.getPage(run.id, 2, 3, emptyFilter());
+    expect(page.totalMatched).toBe(6n);
+    expect(page.items.map((item) => item.solutionId)).toEqual(["sol-2", "sol-3", "sol-4"]);
+    expect(page.items.map((item) => item.seq)).toEqual([seqKey(2n), seqKey(3n), seqKey(4n)]);
+  });
+
+  it("従来のID-only単体レコードと旧フルレコードを混在して読める", async () => {
+    const run = await store.createRun({ masterVersion: "1.0.0", conditionHash: "mix", workerCount: 1 });
+    const legacyId = makeSolutionId([place("pearl", 0, 0)]);
+    const legacyFull = dummySolution(1);
+    await putSolution(dbName, {
+      key: `${run.id}:${seqKey(0n)}`,
+      runId: run.id,
+      seq: seqKey(0n),
+      solutionId: legacyId,
+    });
+    await putSolution(dbName, {
+      key: `${run.id}:${seqKey(1n)}`,
+      runId: run.id,
+      seq: seqKey(1n),
+      solutionId: "legacy-full",
+      placements: legacyFull.placements,
+      usage: legacyFull.usage,
+      pieceCount: legacyFull.pieceCount,
+      categories: legacyFull.categories,
+    });
+    await store.updateRun(run.id, { savedCount: "2" });
+    const extra = dummySolution(2).id;
+    await store.saveBatch(run.id, [extra]);
+    const page = await store.getPage(run.id, 0, 3, emptyFilter(), [pearl]);
+    expect(page.totalMatched).toBe(3n);
+    expect(page.items[0].solutionId).toBe(legacyId);
+    expect(page.items[0].usage.pearl).toBe(1);
+    expect(page.items[1].solutionId).toBe("legacy-full");
+    expect(page.items[1].placements).toEqual(legacyFull.placements);
+    expect(page.items[2].solutionId).toBe(extra);
+    expect(page.items[2].seq).toBe(seqKey(2n));
+  });
+
+  it("チャンク内offsetを区別して属性ランキングする", async () => {
+    const run = await store.createRun({ masterVersion: "1.0.0", conditionHash: "rank-chunk", workerCount: 1 });
+    const seq0 = idOf([place("pearl", 0, 0), place("iron", 1, 0), place("iron", 2, 0), place("iron", 3, 0)]);
+    const seq1 = idOf([place("pearl", 0, 0), place("pearl", 1, 0), place("iron", 2, 0), place("iron", 3, 0)]);
+    const seq2 = idOf([place("pearl", 0, 0), place("pearl", 1, 0), place("pearl", 2, 0), place("iron", 3, 0)]);
+    await store.saveBatch(run.id, [seq0, seq1, seq2]);
+    expect(await readAllSolutions(dbName)).toHaveLength(1);
+    const ores = [pearl, iron];
+    const filter = { categoryPriorities: ["ラッキー"] };
+    const page0 = await store.getPage(run.id, 0, 1, filter, ores);
+    const page1 = await store.getPage(run.id, 1, 1, filter, ores);
+    expect(page0.items[0].solutionId).toBe(seq2);
+    expect(page1.items[0].solutionId).toBe(seq1);
+    expect(page0.items[0].seq).toBe(seqKey(2n));
+    expect(page1.items[0].seq).toBe(seqKey(1n));
+    expect(page0.items[0].key).not.toBe(page1.items[0].key);
   });
 });
 

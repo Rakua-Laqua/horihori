@@ -46,10 +46,10 @@ async function run(payload: WorkerStartPayload): Promise<void> {
       onProgress: (found, nodes) => {
         post({ type: "progress", found: found.toString(), nodes: nodes.toString() });
       },
-      onBatch: async (solutions, found, nodes) => {
+      onBatch: async (solutionIds, found, nodes) => {
         post({
           type: "batch",
-          solutionIds: solutions.map((solution) => solution.id),
+          solutionIds,
           found: found.toString(),
           nodes: nodes.toString(),
         });

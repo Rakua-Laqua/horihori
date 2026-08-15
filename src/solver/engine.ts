@@ -1,8 +1,8 @@
 import { normalizeRequiredCategories } from "../constants";
 import { TARGET } from "../model/board";
-import type { Board, CompactPlacement, CompactSolution, Ore } from "../model/types";
+import type { Board, Ore } from "../model/types";
 import { canSumTo } from "./feasibility";
-import { generateVariants, makeSolutionId } from "./geometry";
+import { generateVariants } from "./geometry";
 
 export interface SolveInput {
   board: Board;
@@ -16,6 +16,7 @@ export interface PreparedPlacement {
   mask: Uint32Array;
   cells: Uint16Array;
   boardCells: Array<[number, number]>;
+  canonicalId: string;
 }
 
 export interface PreparedProblem {
@@ -37,10 +38,11 @@ export interface PreparedProblem {
 
 export interface SolveOptions {
   batchSize: number;
-  onBatch: (solutions: CompactSolution[], found: bigint, nodes: bigint) => void | Promise<void>;
+  onBatch: (solutions: string[], found: bigint, nodes: bigint) => void | Promise<void>;
   shouldStop?: () => boolean;
   onProgress?: (found: bigint, nodes: bigint) => void;
   yieldEvery?: number;
+  yieldIntervalMs?: number;
   yieldFn?: () => void | Promise<void>;
   requiredCategories?: string[];
   shouldRetain?: () => boolean;
@@ -103,7 +105,35 @@ function isFourConnected(cells: Array<[number, number]>): boolean {
   return visited.size === cells.length;
 }
 
+function isCallableYield(value: object): value is { yield: () => unknown } {
+  return typeof Reflect.get(value, "yield") === "function";
+}
+
+function yieldViaScheduler(): Promise<void> | undefined {
+  if (!("scheduler" in globalThis)) return undefined;
+  const scheduler = Reflect.get(globalThis, "scheduler");
+  if (typeof scheduler !== "object" || scheduler === null || !isCallableYield(scheduler)) {
+    return undefined;
+  }
+  return Promise.resolve(scheduler.yield()).then(() => undefined);
+}
+
+function yieldViaMessageChannel(): Promise<void> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      channel.port2.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
+}
+
 function yieldMacrotask(): Promise<void> {
+  const scheduled = yieldViaScheduler();
+  if (scheduled) return scheduled;
+  if (typeof MessageChannel === "function") return yieldViaMessageChannel();
   return new Promise((resolve) => {
     setTimeout(resolve, 0);
   });
@@ -180,6 +210,11 @@ export function prepareProblem(input: SolveInput): PreparedProblem {
           for (const index of covered) {
             mask[index >>> 5] |= 1 << (index & 31);
           }
+          const cellPart = boardCells
+            .slice()
+            .sort((a, b) => a[1] - b[1] || a[0] - b[0])
+            .map(([x, y]) => `${x},${y}`)
+            .join("|");
           const placementIndex = placements.length;
           placements.push({
             oreIndex,
@@ -187,6 +222,7 @@ export function prepareProblem(input: SolveInput): PreparedProblem {
             mask,
             cells: Uint16Array.from(covered),
             boardCells,
+            canonicalId: `${ore.id}:${cellPart}`,
           });
           for (const index of covered) {
             cellPlacements[index].push(placementIndex);
@@ -256,11 +292,11 @@ function hasUnfillableRegion(
   return false;
 }
 
-function findMrvList(
+function findMrvCell(
   problem: PreparedProblem,
   occupied: Uint32Array,
   remaining: Int32Array,
-): number[] | "solved" | "dead" {
+): number | "solved" | "dead" {
   let empty = 0;
   let bestCount = Number.POSITIVE_INFINITY;
   let bestCell = -1;
@@ -269,20 +305,31 @@ function findMrvList(
     empty += 1;
     const candidates = problem.cellPlacements[cell];
     let count = 0;
+    const abortAt = bestCell >= 0 ? bestCount : Number.POSITIVE_INFINITY;
     for (let i = 0; i < candidates.length; i++) {
       if (canPlace(problem.placements[candidates[i]], occupied, remaining, problem.wordCount)) {
         count += 1;
+        if (count >= abortAt) break;
       }
     }
     if (count === 0) return "dead";
-    if (count < bestCount || (count === bestCount && cell < bestCell)) {
+    if (count < bestCount) {
       bestCount = count;
       bestCell = cell;
     }
   }
   if (empty === 0) return "solved";
+  return bestCell;
+}
+
+function validPlacementsForCell(
+  problem: PreparedProblem,
+  cell: number,
+  occupied: Uint32Array,
+  remaining: Int32Array,
+): number[] {
   const list: number[] = [];
-  const candidates = problem.cellPlacements[bestCell];
+  const candidates = problem.cellPlacements[cell];
   for (let i = 0; i < candidates.length; i++) {
     const index = candidates[i];
     if (canPlace(problem.placements[index], occupied, remaining, problem.wordCount)) {
@@ -296,9 +343,9 @@ export function getRootPlacementIndices(problem: PreparedProblem): number[] {
   if (problem.targetCount === 0) return [];
   const occupied = new Uint32Array(problem.wordCount);
   const remaining = problem.initialRemaining.slice();
-  const result = findMrvList(problem, occupied, remaining);
-  if (result === "solved" || result === "dead") return [];
-  return result;
+  const cell = findMrvCell(problem, occupied, remaining);
+  if (cell === "solved" || cell === "dead") return [];
+  return validPlacementsForCell(problem, cell, occupied, remaining);
 }
 
 export function sliceExclusive(items: number[], index: number, count: number): number[] {
@@ -308,28 +355,24 @@ export function sliceExclusive(items: number[], index: number, count: number): n
   return items.slice(start, end);
 }
 
-function buildSolution(problem: PreparedProblem, stack: number[]): CompactSolution {
-  const placements: CompactPlacement[] = [];
-  const usage: Record<string, number> = {};
-  const categorySet = new Set<string>();
-  for (const placementIndex of stack) {
-    const placement = problem.placements[placementIndex];
-    const oreId = problem.oreIds[placement.oreIndex];
-    usage[oreId] = (usage[oreId] ?? 0) + 1;
-    categorySet.add(problem.oreCategories[placement.oreIndex]);
-    placements.push({
-      oreId,
-      mirrored: placement.mirrored,
-      cells: placement.boardCells.map(([x, y]) => [x, y]),
-    });
+export function sliceStrided(items: number[], index: number, count: number): number[] {
+  if (count <= 0 || index < 0 || index >= count) return [];
+  const selected: number[] = [];
+  for (let i = index; i < items.length; i += count) {
+    selected.push(items[i]);
   }
-  return {
-    id: makeSolutionId(placements),
-    placements,
-    usage,
-    pieceCount: placements.length,
-    categories: [...categorySet],
-  };
+  return selected;
+}
+
+function buildSolutionId(problem: PreparedProblem, stack: number[]): string {
+  const parts = stack.map((placementIndex) => problem.placements[placementIndex].canonicalId);
+  parts.sort();
+  let id = "";
+  for (let i = 0; i < parts.length; i++) {
+    id += parts[i];
+    id += ";";
+  }
+  return id;
 }
 
 export async function solvePartition(
@@ -341,7 +384,7 @@ export async function solvePartition(
   let found = 0n;
   let nodes = 0n;
   let cancelled = false;
-  const buffer: CompactSolution[] = [];
+  const buffer: string[] = [];
   const occupied = new Uint32Array(problem.wordCount);
   const remaining = problem.initialRemaining.slice();
   const stack: number[] = [];
@@ -386,7 +429,7 @@ export async function solvePartition(
     if (!meetsRequired()) return;
     found += 1n;
     if (!retaining()) return;
-    buffer.push(buildSolution(problem, stack));
+    buffer.push(buildSolutionId(problem, stack));
     await flush(false);
   };
 
@@ -409,7 +452,10 @@ export async function solvePartition(
   };
 
   const yieldEvery = options.yieldEvery ?? 2048;
+  const yieldIntervalMs = options.yieldIntervalMs ?? 16;
   const yieldFn = options.yieldFn ?? yieldMacrotask;
+  let yieldCountdown = yieldEvery;
+  let lastYieldAt = 0;
 
   const search = async (branchList: number[] | null): Promise<void> => {
     nodes += 1n;
@@ -422,11 +468,19 @@ export async function solvePartition(
       nodeSinceProgress = 0;
       options.onProgress?.(found, nodes);
     }
-    if (yieldEvery > 0 && nodes % BigInt(yieldEvery) === 0n) {
-      await yieldFn();
-      if (options.shouldStop?.()) {
-        cancelled = true;
-        return;
+    if (yieldEvery > 0) {
+      yieldCountdown -= 1;
+      if (yieldCountdown <= 0) {
+        yieldCountdown = yieldEvery;
+        const now = Date.now();
+        if (now - lastYieldAt >= yieldIntervalMs) {
+          lastYieldAt = now;
+          await yieldFn();
+          if (options.shouldStop?.()) {
+            cancelled = true;
+            return;
+          }
+        }
       }
     }
     if (emptyCount === 0) {
@@ -435,15 +489,27 @@ export async function solvePartition(
     }
     if (areaImpossible(problem, remaining, emptyCount)) return;
     if (hasUnfillableRegion(problem, occupied, remaining)) return;
-    const mrv = branchList ?? findMrvList(problem, occupied, remaining);
+    if (branchList !== null) {
+      for (let i = 0; i < branchList.length; i++) {
+        if (cancelled) return;
+        const placementIndex = branchList[i];
+        place(placementIndex);
+        await search(null);
+        unplace(placementIndex);
+      }
+      return;
+    }
+    const mrv = findMrvCell(problem, occupied, remaining);
     if (mrv === "dead") return;
     if (mrv === "solved") {
       await accept();
       return;
     }
-    for (let i = 0; i < mrv.length; i++) {
+    const candidates = problem.cellPlacements[mrv];
+    for (let i = 0; i < candidates.length; i++) {
       if (cancelled) return;
-      const placementIndex = mrv[i];
+      const placementIndex = candidates[i];
+      if (!canPlace(problem.placements[placementIndex], occupied, remaining, problem.wordCount)) continue;
       place(placementIndex);
       await search(null);
       unplace(placementIndex);
@@ -454,7 +520,7 @@ export async function solvePartition(
     return { status: "completed", found: 0n, nodes: 0n };
   }
 
-  const roots = sliceExclusive(getRootPlacementIndices(problem), partitionIndex, partitionCount);
+  const roots = sliceStrided(getRootPlacementIndices(problem), partitionIndex, partitionCount);
   await search(roots);
   await flush(true);
   options.onProgress?.(found, nodes);

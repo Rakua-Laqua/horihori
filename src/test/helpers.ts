@@ -1,6 +1,7 @@
 import { TARGET } from "../model/board";
 import type { Board, CompactSolution, Ore } from "../model/types";
 import { prepareProblem, solvePartition } from "../solver/engine";
+import { decodeSolutionId } from "../solver/geometry";
 
 export function testOre(id: string, cells: Array<[number, number]>, extra: Partial<Ore> = {}): Ore {
   return {
@@ -80,7 +81,9 @@ export async function collectSolutions(
     requiredCategories: extra?.requiredCategories,
     shouldRetain: extra?.shouldRetain,
     onBatch: (batch) => {
-      solutions.push(...batch);
+      for (const id of batch) {
+        solutions.push(decodeSolutionId(id, ores));
+      }
     },
   });
   return solutions;

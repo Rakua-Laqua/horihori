@@ -5,6 +5,7 @@ import { hashConditions } from "../model/hash";
 import { precheck } from "./feasibility";
 import { amber, artBoard, collectSolutions, diamond, iron, orichalcum, pearl, sapphire, testOre } from "../test/helpers";
 import { prepareProblem, solvePartition } from "./engine";
+import { makeSolutionId } from "./geometry";
 
 describe("全埋め探索", () => {
   it("単一鉱石で完全充填すると1解になる", async () => {
@@ -140,10 +141,41 @@ describe("全埋め探索", () => {
         batchSize: 10,
         onBatch: () => undefined,
         yieldEvery: 1,
+        yieldIntervalMs: 0,
         yieldFn: () => {
           stop = true;
         },
         shouldStop: () => stop,
+      },
+    );
+    expect(stats.status).toBe("cancelled");
+  });
+
+  it("既定yieldは保留macrotaskを処理してキャンセルできる", async () => {
+    let stop = false;
+    let armed = false;
+    const stats = await solvePartition(
+      prepareProblem({ board: artBoard(["##", "##"]), ores: [pearl], limits: null }),
+      0,
+      1,
+      {
+        batchSize: 10,
+        onBatch: () => undefined,
+        yieldEvery: 1,
+        yieldIntervalMs: 0,
+        shouldStop: () => {
+          if (!armed) {
+            armed = true;
+            const channel = new MessageChannel();
+            channel.port1.onmessage = () => {
+              channel.port1.close();
+              channel.port2.close();
+              stop = true;
+            };
+            channel.port2.postMessage(null);
+          }
+          return stop;
+        },
       },
     );
     expect(stats.status).toBe("cancelled");
@@ -244,7 +276,7 @@ describe("全埋め探索", () => {
         requiredCategories: ["採掘", "会心"],
         shouldRetain: () => false,
         onBatch: (batch) => {
-          built.push(...batch.map((item) => item.id));
+          built.push(...batch);
         },
       },
     );
@@ -275,12 +307,55 @@ describe("全埋め探索", () => {
         batchSize: 1,
         shouldRetain: () => retain,
         onBatch: (batch) => {
-          built.push(...batch.map((item) => item.id));
+          built.push(...batch);
           retain = false;
         },
       },
     );
     expect(built).toHaveLength(1);
     expect(stats.found).toBe(2n);
+  });
+
+  it("完成IDはmakeSolutionIdと配置内cell順y,xで一致する", async () => {
+    const solutions = await collectSolutions(artBoard(["###", "###"]), [diamond, orichalcum]);
+    expect(solutions.length).toBeGreaterThan(0);
+    for (const solution of solutions) {
+      expect(solution.id).toBe(makeSolutionId(solution.placements));
+      for (const placement of solution.placements) {
+        for (let i = 1; i < placement.cells.length; i++) {
+          const [ax, ay] = placement.cells[i - 1];
+          const [bx, by] = placement.cells[i];
+          expect(ay < by || (ay === by && ax <= bx)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("yieldIntervalMsが正なら時刻ゲートし0なら毎回yieldする", async () => {
+    const input = { board: artBoard(["##", "##"]), ores: [pearl], limits: null };
+    let gated = 0;
+    const gatedStats = await solvePartition(prepareProblem(input), 0, 1, {
+      batchSize: 10,
+      onBatch: () => undefined,
+      yieldEvery: 1,
+      yieldIntervalMs: 60_000,
+      yieldFn: () => {
+        gated += 1;
+      },
+    });
+    let immediate = 0;
+    const immediateStats = await solvePartition(prepareProblem(input), 0, 1, {
+      batchSize: 10,
+      onBatch: () => undefined,
+      yieldEvery: 1,
+      yieldIntervalMs: 0,
+      yieldFn: () => {
+        immediate += 1;
+      },
+    });
+    expect(gatedStats.nodes).toBe(immediateStats.nodes);
+    expect(immediate).toBe(Number(immediateStats.nodes));
+    expect(gated).toBeGreaterThan(0);
+    expect(gated).toBeLessThan(immediate);
   });
 });

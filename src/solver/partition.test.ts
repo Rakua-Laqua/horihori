@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getRootPlacementIndices, prepareProblem, sliceExclusive } from "./engine";
+import { getRootPlacementIndices, prepareProblem, sliceExclusive, sliceStrided } from "./engine";
 import { artBoard, collectSolutions, diamond, orichalcum, testOre } from "../test/helpers";
 
 describe("Worker分割", () => {
@@ -34,6 +34,20 @@ describe("Worker分割", () => {
     expect(merged).toEqual(roots);
     expect(new Set(merged).size).toBe(roots.length);
     expect(sliceExclusive(roots, 0, 1)).toEqual(roots);
+  });
+
+  it("strided分割は排他的で欠落なく1パーティションと一致する", () => {
+    const roots = getRootPlacementIndices(prepareProblem({ board, ores, limits: null }));
+    const slices = [0, 1, 2].map((index) => sliceStrided(roots, index, 3));
+    const merged = slices.flat();
+    expect(new Set(merged).size).toBe(roots.length);
+    expect([...merged].sort((a, b) => a - b)).toEqual([...roots].sort((a, b) => a - b));
+    expect(slices[0]).toEqual(roots.filter((_, index) => index % 3 === 0));
+    expect(slices[1]).toEqual(roots.filter((_, index) => index % 3 === 1));
+    expect(slices[2]).toEqual(roots.filter((_, index) => index % 3 === 2));
+    expect(sliceStrided(roots, 0, 1)).toEqual(roots);
+    expect(sliceStrided(roots, 1, 1)).toEqual([]);
+    expect(sliceStrided(roots, 0, 0)).toEqual([]);
   });
 
   it("必須属性付きでもパーティションは排他的で欠落しない", async () => {

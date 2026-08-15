@@ -18,11 +18,17 @@ interface StoredSolutionRecord {
   key: string;
   runId: string;
   seq: string;
-  solutionId: string;
+  solutionId?: string;
+  solutionIds?: string[];
   placements?: CompactPlacement[];
   usage?: Record<string, number>;
   pieceCount?: number;
   categories?: string[];
+}
+
+interface RankingRef {
+  key: string;
+  offset: number;
 }
 
 interface RankingCache {
@@ -30,7 +36,7 @@ interface RankingCache {
   savedCount: string;
   priorityKey: string;
   oreSignature: string;
-  keys: string[];
+  refs: RankingRef[];
 }
 
 export interface SolutionStore {
@@ -51,6 +57,13 @@ export interface SolutionStore {
 export function seqKey(value: bigint): string {
   const digits = value < 0n ? "0" : value.toString();
   return "1".repeat(digits.length) + "0" + digits;
+}
+
+function parseSeqKey(value: string): bigint {
+  const zero = value.indexOf("0");
+  if (zero < 0) return 0n;
+  const digits = value.slice(zero + 1);
+  return digits.length === 0 ? 0n : BigInt(digits);
 }
 
 function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
@@ -93,6 +106,39 @@ export function normalizeRunRecord(raw: RunRecord): RunRecord {
     ...rest,
     requiredCategories: normalizeRequiredCategories(rest.requiredCategories),
   };
+}
+
+function isChunkRecord(record: StoredSolutionRecord): record is StoredSolutionRecord & { solutionIds: string[] } {
+  return Array.isArray(record.solutionIds);
+}
+
+function logicalCount(record: StoredSolutionRecord): number {
+  return isChunkRecord(record) ? record.solutionIds.length : 1;
+}
+
+function logicalRecordAt(record: StoredSolutionRecord, offset: number): StoredSolutionRecord | null {
+  if (isChunkRecord(record)) {
+    if (offset < 0 || offset >= record.solutionIds.length) return null;
+    const seq = seqKey(parseSeqKey(record.seq) + BigInt(offset));
+    return {
+      key: `${record.runId}:${seq}`,
+      runId: record.runId,
+      seq,
+      solutionId: record.solutionIds[offset],
+    };
+  }
+  if (offset !== 0) return null;
+  return record;
+}
+
+function expandStoredRecord(record: StoredSolutionRecord): StoredSolutionRecord[] {
+  const count = logicalCount(record);
+  const expanded: StoredSolutionRecord[] = [];
+  for (let offset = 0; offset < count; offset++) {
+    const logical = logicalRecordAt(record, offset);
+    if (logical) expanded.push(logical);
+  }
+  return expanded;
 }
 
 function isLegacyHydrated(record: StoredSolutionRecord): record is StoredSolutionRecord & {
@@ -161,19 +207,20 @@ function countCategoryPiecesFromRecord(
     return counts;
   }
   try {
-    return countCategoryPiecesFromId(record.solutionId, lookup);
+    return countCategoryPiecesFromId(record.solutionId ?? "", lookup);
   } catch {
     return {};
   }
 }
 
 function hydrateSolution(record: StoredSolutionRecord, ores: Ore[]): StoredSolution {
+  const solutionId = record.solutionId ?? "";
   if (isLegacyHydrated(record)) {
     return {
       key: record.key,
       runId: record.runId,
       seq: record.seq,
-      solutionId: record.solutionId,
+      solutionId,
       placements: record.placements,
       usage: record.usage,
       pieceCount: record.pieceCount,
@@ -182,12 +229,12 @@ function hydrateSolution(record: StoredSolutionRecord, ores: Ore[]): StoredSolut
     };
   }
   try {
-    const decoded = decodeSolutionId(record.solutionId, ores);
+    const decoded = decodeSolutionId(solutionId, ores);
     return {
       key: record.key,
       runId: record.runId,
       seq: record.seq,
-      solutionId: record.solutionId,
+      solutionId,
       placements: decoded.placements,
       usage: decoded.usage,
       pieceCount: decoded.pieceCount,
@@ -199,7 +246,7 @@ function hydrateSolution(record: StoredSolutionRecord, ores: Ore[]): StoredSolut
       key: record.key,
       runId: record.runId,
       seq: record.seq,
-      solutionId: record.solutionId,
+      solutionId,
       placements: record.placements ?? [],
       usage: record.usage ?? {},
       pieceCount: record.pieceCount ?? 0,
@@ -262,17 +309,33 @@ export function createSolutionStore(
     return dbPromise;
   };
 
-  const hydrateByKeys = async (keys: string[], ores: Ore[]): Promise<StoredSolution[]> => {
-    if (keys.length === 0) return [];
+  const hydrateByRefs = async (refs: RankingRef[], ores: Ore[]): Promise<StoredSolution[]> => {
+    if (refs.length === 0) return [];
+    const uniqueKeys: string[] = [];
+    const seen = new Set<string>();
+    for (const ref of refs) {
+      if (seen.has(ref.key)) continue;
+      seen.add(ref.key);
+      uniqueKeys.push(ref.key);
+    }
     const db = await open();
     const tx = db.transaction("solutions", "readonly");
     const done = transactionDone(tx);
     const solutionStore = tx.objectStore("solutions");
-    const records = await Promise.all(keys.map((key) => requestToPromise(solutionStore.get(key))));
+    const records = await Promise.all(uniqueKeys.map((key) => requestToPromise(solutionStore.get(key))));
     await done;
-    const items: StoredSolution[] = [];
+    const byKey = new Map<string, StoredSolutionRecord>();
     for (const record of records) {
-      if (record) items.push(hydrateSolution(record as StoredSolutionRecord, ores));
+      if (!record || typeof record !== "object") continue;
+      const stored = record as StoredSolutionRecord;
+      byKey.set(stored.key, stored);
+    }
+    const items: StoredSolution[] = [];
+    for (const ref of refs) {
+      const record = byKey.get(ref.key);
+      if (!record) continue;
+      const logical = logicalRecordAt(record, ref.offset);
+      if (logical) items.push(hydrateSolution(logical, ores));
     }
     return items;
   };
@@ -372,21 +435,19 @@ export function createSolutionStore(
         throw new Error("探索レコードが見つかりません");
       }
       const normalized = normalizeRunRecord(run);
-      let seq = BigInt(normalized.savedCount);
-      for (const solutionId of solutionIds) {
-        const record: StoredSolutionRecord = {
-          key: `${runId}:${seqKey(seq)}`,
-          runId,
-          seq: seqKey(seq),
-          solutionId,
-        };
-        solutionStore.put(record);
-        seq += 1n;
-      }
-      normalized.savedCount = seq.toString();
+      const seq = BigInt(normalized.savedCount);
+      const record: StoredSolutionRecord = {
+        key: `${runId}:${seqKey(seq)}`,
+        runId,
+        seq: seqKey(seq),
+        solutionIds: solutionIds.slice(),
+      };
+      solutionStore.put(record);
+      const nextSeq = seq + BigInt(solutionIds.length);
+      normalized.savedCount = nextSeq.toString();
       runStore.put(normalized);
       await done;
-      return seq;
+      return nextSeq;
     },
 
     async getPage(runId, offset, limit, filter, ores = []) {
@@ -415,17 +476,31 @@ export function createSolutionStore(
               resolve();
               return;
             }
-            if (skipped < offset) {
-              skipped += 1;
+            const value = cursor.value as StoredSolutionRecord;
+            const count = logicalCount(value);
+            if (skipped + count <= offset) {
+              skipped += count;
               cursor.continue();
               return;
             }
-            if (items.length < limit) {
-              items.push(hydrateSolution(cursor.value as StoredSolutionRecord, ores));
-              cursor.continue();
+            const expanded = expandStoredRecord(value);
+            for (let i = 0; i < expanded.length; i++) {
+              if (skipped < offset) {
+                skipped += 1;
+                continue;
+              }
+              if (items.length < limit) {
+                items.push(hydrateSolution(expanded[i], ores));
+                continue;
+              }
+              resolve();
               return;
             }
-            resolve();
+            if (items.length >= limit) {
+              resolve();
+              return;
+            }
+            cursor.continue();
           };
         });
         await done;
@@ -436,7 +511,7 @@ export function createSolutionStore(
       const priorityKey = priorities.join("\0");
       const lookup = categoryByOreId(ores);
 
-      const readSavedAndMaybeScan = async (): Promise<{ savedCount: bigint; keys: string[] | null }> => {
+      const readSavedAndMaybeScan = async (): Promise<{ savedCount: bigint; refs: RankingRef[] | null }> => {
         const tx = db.transaction(["runs", "solutions"], "readonly");
         const done = transactionDone(tx);
         const run = (await requestToPromise(tx.objectStore("runs").get(runId))) as RunRecord | undefined;
@@ -449,11 +524,11 @@ export function createSolutionStore(
           rankingCache.oreSignature === signature
         ) {
           await done;
-          return { savedCount, keys: rankingCache.keys };
+          return { savedCount, refs: rankingCache.refs };
         }
         const index = tx.objectStore("solutions").index("byRunSeq");
         const range = IDBKeyRange.bound([runId, seqKey(0n)], [runId, "\uffff"]);
-        const rows: Array<{ key: string; seq: string; scores: number[] }> = [];
+        const rows: Array<{ key: string; offset: number; seq: string; scores: number[] }> = [];
         await new Promise<void>((resolve, reject) => {
           const request = index.openCursor(range);
           request.onerror = () => reject(request.error ?? new Error("cursor failed"));
@@ -469,12 +544,17 @@ export function createSolutionStore(
               return;
             }
             const value = cursor.value as StoredSolutionRecord;
-            const counts = countCategoryPiecesFromRecord(value, lookup);
-            rows.push({
-              key: value.key,
-              seq: value.seq,
-              scores: priorities.map((category) => counts[category] ?? 0),
-            });
+            const expanded = expandStoredRecord(value);
+            for (let offset = 0; offset < expanded.length; offset++) {
+              const logical = expanded[offset];
+              const counts = countCategoryPiecesFromRecord(logical, lookup);
+              rows.push({
+                key: value.key,
+                offset,
+                seq: logical.seq,
+                scores: priorities.map((category) => counts[category] ?? 0),
+              });
+            }
             cursor.continue();
           };
         });
@@ -485,14 +565,14 @@ export function createSolutionStore(
           savedCount: savedCount.toString(),
           priorityKey,
           oreSignature: signature,
-          keys: rows.map((row) => row.key),
+          refs: rows.map((row) => ({ key: row.key, offset: row.offset })),
         };
-        return { savedCount, keys: rankingCache.keys };
+        return { savedCount, refs: rankingCache.refs };
       };
 
-      const { savedCount, keys } = await readSavedAndMaybeScan();
-      const pageKeys = (keys ?? []).slice(offset, offset + limit);
-      const items = await hydrateByKeys(pageKeys, ores);
+      const { savedCount, refs } = await readSavedAndMaybeScan();
+      const pageRefs = (refs ?? []).slice(offset, offset + limit);
+      const items = await hydrateByRefs(pageRefs, ores);
       return { items, totalMatched: savedCount };
     },
 
