@@ -395,17 +395,32 @@ textarea {
   color: #f5c7a5;
 }
 
-.result-cell--mining { background: #8f5138; }
-.result-cell--crit { background: #9c4743; }
-.result-cell--gather { background: #9f5f30; }
-.result-cell--explore { background: #4f725e; }
-.result-cell--blast { background: #b8522d; }
-.result-cell--destroy { background: #5f6875; }
-.result-cell--speed { background: #2f5da8; }
-.result-cell--lucky { background: #765a91; }
-.result-cell--tool { background: #7d6047; }
-.result-cell--enhance { background: #806222; }
-.result-cell--unknown { background: #6c625b; }
+.result-cell--mining { --piece-fill: #8f5138; background: var(--piece-fill); }
+.result-cell--crit { --piece-fill: #9c4743; background: var(--piece-fill); }
+.result-cell--gather { --piece-fill: #9f5f30; background: var(--piece-fill); }
+.result-cell--explore { --piece-fill: #4f725e; background: var(--piece-fill); }
+.result-cell--blast { --piece-fill: #b8522d; background: var(--piece-fill); }
+.result-cell--destroy { --piece-fill: #5f6875; background: var(--piece-fill); }
+.result-cell--speed { --piece-fill: #2f5da8; background: var(--piece-fill); }
+.result-cell--lucky { --piece-fill: #765a91; background: var(--piece-fill); }
+.result-cell--tool { --piece-fill: #7d6047; background: var(--piece-fill); }
+.result-cell--enhance { --piece-fill: #806222; background: var(--piece-fill); }
+.result-cell--unknown { --piece-fill: #6c625b; background: var(--piece-fill); }
+
+.result-cell--piece {
+  --piece-outline: #fff4e5;
+}
+
+@supports (color: color-mix(in srgb, black, white)) {
+  .result-cell--piece {
+    --piece-outline: color-mix(in srgb, var(--piece-fill) 24%, #fff4e5 76%);
+  }
+}
+
+.result-cell--piece.piece-edge--top { border-top: 3px solid var(--piece-outline); }
+.result-cell--piece.piece-edge--right { border-right: 3px solid var(--piece-outline); }
+.result-cell--piece.piece-edge--bottom { border-bottom: 3px solid var(--piece-outline); }
+.result-cell--piece.piece-edge--left { border-left: 3px solid var(--piece-outline); }
 
 .category-usage,
 .category-usage__ores {

@@ -114,8 +114,12 @@ describe("保持IDと探索状況の文言", () => {
     expect(html).toContain('class="category-usage__label">破壊 1 ピース');
     expect(html).toContain('class="category-usage__ore">pearl × 1');
     expect(html).toContain('class="category-usage__ore">iron × 1');
-    expect(html).toContain("result-cell--lucky\">ラ");
-    expect(html).toContain("result-cell--destroy\">破");
+    expect(html).toContain(
+      "result-cell--lucky result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">ラ",
+    );
+    expect(html).toContain(
+      "result-cell--destroy result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">破",
+    );
     expect(html).toContain("legend__item");
     expect(html).toContain("legend__mark result-cell--lucky");
     expect(html).toContain("legend__mark result-cell--destroy");
@@ -190,10 +194,76 @@ describe("保持IDと探索状況の文言", () => {
     }
     expect(section.includes("探検")).toBe(false);
     expect(html.includes("使用した鉱石の個数")).toBe(false);
-    expect(html).toContain("result-cell--crit\">会");
-    expect(html).toContain("result-cell--mining\">採");
-    expect(html).toContain("result-cell--destroy\">破");
-    expect(html).toContain("result-cell--speed\">ス");
+    expect(html).toContain(
+      "result-cell--crit result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">会",
+    );
+    expect(html).toContain(
+      "result-cell--mining result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">採",
+    );
+    expect(html).toContain(
+      "result-cell--destroy result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">破",
+    );
+    expect(html).toContain(
+      "result-cell--speed result-cell--piece piece-edge--top piece-edge--right piece-edge--bottom piece-edge--left\">ス",
+    );
+  });
+
+  it("同じスピード属性・同じ鉱石IDの横3セルピースが上下に接しても外周を分ける", () => {
+    const bar = testOre("bar", [
+      [0, 0],
+      [1, 0],
+      [2, 0],
+    ], { name: "横3", category: "スピード" });
+    const html = renderToStaticMarkup(
+      createElement(SolutionViewer, {
+        ores: [bar],
+        boardWidth: 3,
+        boardHeight: 2,
+        items: [
+          {
+            key: "r:2",
+            runId: "r",
+            seq: "2",
+            solutionId: "bar:0,0;bar:0,1;",
+            placements: [
+              { oreId: "bar", mirrored: false, cells: [[0, 0], [1, 0], [2, 0]] },
+              { oreId: "bar", mirrored: false, cells: [[0, 1], [1, 1], [2, 1]] },
+            ],
+            usage: { bar: 2 },
+            pieceCount: 2,
+            categories: ["スピード"],
+            categoryCounts: { スピード: 2 },
+          },
+        ],
+        page: 0,
+        totalMatched: 1n,
+        filter: emptyFilter(),
+        onPageChange: () => undefined,
+        onFilterChange: () => undefined,
+      }),
+    );
+    const cells = [...html.matchAll(/class="(result-cell [^"]*)">([^<]*)</g)].map((match) => ({
+      className: match[1],
+      letter: match[2],
+    }));
+    expect(cells).toHaveLength(6);
+    const edges = ["piece-edge--top", "piece-edge--right", "piece-edge--bottom", "piece-edge--left"] as const;
+    const expected = [
+      ["piece-edge--top", "piece-edge--bottom", "piece-edge--left"],
+      ["piece-edge--top", "piece-edge--bottom"],
+      ["piece-edge--top", "piece-edge--right", "piece-edge--bottom"],
+      ["piece-edge--top", "piece-edge--bottom", "piece-edge--left"],
+      ["piece-edge--top", "piece-edge--bottom"],
+      ["piece-edge--top", "piece-edge--right", "piece-edge--bottom"],
+    ];
+    for (const [i, cell] of cells.entries()) {
+      expect(cell.letter).toBe("ス");
+      expect(cell.className.includes("result-cell--speed")).toBe(true);
+      expect(cell.className.includes("result-cell--piece")).toBe(true);
+      for (const edge of edges) {
+        expect(cell.className.includes(edge)).toBe(expected[i].includes(edge));
+      }
+    }
   });
 
   it("優先順位なしでも旧鉱石フィルターUIは出さない", () => {

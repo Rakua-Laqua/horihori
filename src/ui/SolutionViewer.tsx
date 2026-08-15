@@ -59,6 +59,22 @@ function resultCategoryClass(category: string | undefined): string {
   return `result-cell--${categoryMod(category)}`;
 }
 
+function pieceEdgeClass(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  placementAt: readonly number[],
+): string {
+  const id = placementAt[y * width + x];
+  const parts = ["result-cell--piece"];
+  if (y === 0 || placementAt[(y - 1) * width + x] !== id) parts.push("piece-edge--top");
+  if (x + 1 === width || placementAt[y * width + x + 1] !== id) parts.push("piece-edge--right");
+  if (y + 1 === height || placementAt[(y + 1) * width + x] !== id) parts.push("piece-edge--bottom");
+  if (x === 0 || placementAt[y * width + x - 1] !== id) parts.push("piece-edge--left");
+  return parts.join(" ");
+}
+
 type OreRow = { oreId: string; name: string; count: number; order: number };
 type CatGroup = {
   category: string;
@@ -199,13 +215,15 @@ function SolutionBoard({
   const oreById = new Map(ores.map((ore) => [ore.id, ore]));
   const labels = new Array<string>(width * height).fill("");
   const cats = new Array<string | undefined>(width * height);
-  for (const placement of solution.placements) {
+  const placementAt = new Array<number>(width * height).fill(-1);
+  for (const [index, placement] of solution.placements.entries()) {
     const category = oreById.get(placement.oreId)?.category;
     const letter = categoryLetter(category);
     for (const [x, y] of placement.cells) {
       const i = y * width + x;
       labels[i] = letter;
       cats[i] = category;
+      placementAt[i] = index;
     }
   }
   const groups = usageGroups(solution, ores, oreById, categoryPriorities);
@@ -226,7 +244,11 @@ function SolutionBoard({
             return (
               <span
                 key={`${x}-${y}`}
-                className={filled ? `result-cell ${resultCategoryClass(cats[i])}` : "result-cell result-cell--empty"}
+                className={
+                  filled
+                    ? `result-cell ${resultCategoryClass(cats[i])} ${pieceEdgeClass(x, y, width, height, placementAt)}`
+                    : "result-cell result-cell--empty"
+                }
               >
                 {labels[i] || "·"}
               </span>
